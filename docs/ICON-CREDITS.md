@@ -1,0 +1,21 @@
+# Icon credits
+
+Several window icons are the same files Auto Cut List uses. Fill in where each third-party icon came from and its
+license before publishing the repository (the same entries as in Auto Cut List's ICON-CREDITS.md). Free icon sites
+often require an attribution line, which belongs here and, if the license asks for it, in the README.
+
+| Icon | Used for | Source | License | Attribution required |
+|---|---|---|---|---|
+| `icons/window/settings.svg` | Settings button | | | |
+| `icons/window/refresh-data.svg` | Refresh button | | | |
+| `icons/window/folder.svg` | Open folder button | | | |
+| `icons/window/warning.svg` | Problem marker in the table | | | |
+| `icons/window/loading.svg` | Busy pointer | | | |
+| `icons/window/all.svg` | All filter | | | |
+| `icons/window/sheet-metal.svg` | Sheet metal filter and type | | | |
+
+Original artwork made for this project:
+
+- `icons/window/part.svg` and `icons/window/assembly.svg` (Parts and Assemblies filters and types).
+- The program icon, `icons/app/auto-export.svg`, rendered to `icons/app/auto-export.png`, and from that to
+  `icons/app/icon.ico` and `icons/addin/*.png` by `scripts/Generate-Icons.ps1`.

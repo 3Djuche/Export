@@ -1,0 +1,94 @@
+# Auto-Export
+
+A SolidWorks add-in that exports a part or a whole assembly in one go: every part (and, if you like, every
+sub-assembly) to **STEP** or any other 3D format SolidWorks writes, and every sheet-metal part's **flat patterns to
+DXF or DWG**, named and filed the way you set up.
+
+It has the same window, themes and settings style as [Auto Cut List](https://github.com/3Djuche/Auto-Cut-List), and the
+two work together: flat-pattern file names can use the Description that Auto Cut List writes to each cut-list item.
+
+**[Read the user guide](docs/user-guide.md)** for everything it does.
+
+## What it does
+
+- **Scans** the active part or assembly (or any open one): each unique part and sub-assembly, in the configuration the
+  assembly uses, with how many there are in all. Toolbox parts and components excluded from the BOM are listed but left
+  unchecked; suppressed components and envelopes are left out.
+- **3D formats:** STEP (AP203, AP214 or AP242), IGES, Parasolid (x_t and x_b), ACIS, STL, 3MF, AMF, VRML, 3D XML and
+  eDrawings, several at once.
+- **Flat patterns:** one DXF or DWG per sheet-metal cut-list item, at 1:1 straight from the part (no drawing), with
+  bend lines, forming tools, sketches and the rest as you choose, in the DXF/DWG version your cutting software needs.
+- **File names** from templates (`{name}`, `{config}`, `{qty}`, `{material}`, `{description}`, `{prop:Any property}`, and
+  for flat patterns `{item}`, `{thickness}`, `{length}`, `{width}`), shown in the table before anything is written.
+- **Folders:** next to the document or in a folder you choose, with a subfolder, a folder per format, and flat patterns
+  sorted by thickness or by material and thickness.
+- Replace, skip or keep both when a file is already there; a progress bar and Stop; presets you can share.
+
+## Requirements
+
+- 64-bit SolidWorks 2026
+- Windows with the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already included in Windows 11)
+
+## Install
+
+1. Download **AutoExport-setup-<version>.exe** from the latest release.
+2. Save your work and close SolidWorks, then run the setup program and approve the administrator prompt. The files
+   aren't code-signed, so Windows SmartScreen may warn about an unrecognized app; choose **More info > Run anyway**.
+3. Leave **Load Auto Export every time SolidWorks starts** checked (or check **Auto Export** under **Tools > Add-Ins** later).
+4. Open a part or assembly and choose **Tools > Auto Export > Export Files**.
+
+The add-in is installed to `C:\Program Files\Auto Export for SolidWorks`. IT can install it silently with
+`AutoExport-setup-<version>.exe /VERYSILENT`. To uninstall, close SolidWorks and remove **Auto Export** under Windows
+**Settings > Apps > Installed apps**. Settings and presets stay in your Windows profile.
+
+## Quick start
+
+1. Open an assembly and choose **Tools > Auto Export > Export Files**.
+2. Check the rows to export and the formats in the **Export** bar. Each row shows the files it will write.
+3. Choose **Flat patterns: DXF** to get the sheet metal's flat patterns too.
+4. Click **Export**. The files go to an `Exports` folder next to the assembly unless you choose another.
+
+## Build from source
+
+Requirements: the .NET Framework 4 C# compiler (included with Windows), an x64 Rust MSVC toolchain with the Microsoft
+C++ Build Tools and Windows SDK, and SolidWorks installed.
+
+Double-click **Build.cmd** (or run `.\scripts\Build.ps1`). It builds `AutoExport.dll` and `auto-export-window.exe` into
+`build`, and saves its output to `build\build.log`. Pass `-SolidWorksDirectory` if SolidWorks is not in the default folder.
+
+To try a build on your own PC, run **Install.cmd** (`.\scripts\Install.ps1 -Uninstall` from an administrator PowerShell
+removes it). To make the setup program, install [Inno Setup 6](https://jrsoftware.org/isdl.php)
+(`winget install JRSoftware.InnoSetup`) and double-click **Package.cmd**. The version comes from
+`window/tauri.conf.json` and must match `Version` in `addin/AutoExport.cs`.
+
+**Repository layout.**
+
+| Folder | What's in it |
+|---|---|
+| (top) | `Build.cmd`, `Test.cmd`, `Install.cmd` and `Package.cmd` (double-click these) and this README |
+| `addin/` | The SolidWorks add-in (`AutoExport.cs`, built as `AutoExport.dll`) |
+| `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`) |
+| `icons/window/` | The window's icons; Build copies them into `window/ui/icons` |
+| `icons/app/` | The program icon: `auto-export.svg` (master), `auto-export.png` and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
+| `icons/addin/` | The program icon as PNGs for the SolidWorks menu and Add-Ins list |
+| `scripts/` | The PowerShell scripts the .cmd files run |
+| `installer/` | The Inno Setup script (`AutoExport.iss`) |
+| `tests/` | Add-in and window tests |
+| `docs/` | The user guide and `ICON-CREDITS.md` |
+| `build/` | Everything Build makes (not in git) |
+
+## Tests
+
+Double-click **Test.cmd** (or run `.\scripts\Test.ps1`) after building. Neither set of tests needs SolidWorks.
+
+- **Add-in tests** (`tests/AddInTests.cs`): path checks, what happens to existing files, the Open folder choice, settings
+  clean-up, file-name stems, Stop requests, and request numbering in replies.
+- **Window tests** (`tests/*.test.js`): the window against a simulated add-in: file names and folders, collisions,
+  default checks, export requests, progress, results, settings and presets. They need [Node.js](https://nodejs.org) 20
+  or later and are skipped without it. To run them on their own: `cd tests`, `npm install`, `npm test`.
+
+What only SolidWorks can do (scanning assemblies, switching configurations, writing the files) is checked in SolidWorks.
+
+## License
+
+MIT or Apache-2.0, at your option.

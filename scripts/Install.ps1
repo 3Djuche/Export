@@ -1,0 +1,72 @@
+#Requires -RunAsAdministrator
+# Installs what Build.cmd put in build\ (for trying a build on your own PC; releases use the setup program).
+# -Uninstall removes it again.
+param(
+    [switch]$Uninstall,
+    [string]$SolidWorksDirectory = 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS'
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not [Environment]::Is64BitProcess) { throw 'Run this script from 64-bit PowerShell.' }
+if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) {
+    throw 'Save your work and close SolidWorks before installing or uninstalling.'
+}
+
+$destination = Join-Path $env:ProgramFiles 'Auto Export for SolidWorks'
+$dll = Join-Path $destination 'AutoExport.dll'
+$regAsm = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'
+$uiName = 'auto-export-window.exe'
+$interop = @('sldworks', 'swconst', 'swpublished') | ForEach-Object { "SolidWorks.Interop.$_.dll" }
+
+if ($Uninstall) {
+    if (Test-Path -LiteralPath $dll) {
+        & $regAsm $dll /unregister
+        if ($LASTEXITCODE -ne 0) { throw "Unregistration failed ($LASTEXITCODE)." }
+    }
+    $iconFolder = Join-Path $destination 'icons'
+    if (Test-Path -LiteralPath $iconFolder) {
+        Get-ChildItem -LiteralPath $iconFolder -Filter 'auto-export_*.png' -File | Remove-Item
+        if (-not (Get-ChildItem -LiteralPath $iconFolder -Force)) { Remove-Item -LiteralPath $iconFolder }
+    }
+    foreach ($name in ($interop + $uiName + 'AutoExport.dll')) {
+        $path = Join-Path $destination $name
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
+    if ((Test-Path -LiteralPath $destination) -and -not (Get-ChildItem -LiteralPath $destination -Force)) { Remove-Item -LiteralPath $destination }
+    Write-Host 'Auto Export was uninstalled.'
+    return
+}
+
+$root = Split-Path -Parent $PSScriptRoot
+$source = Join-Path $root 'build\AutoExport.dll'
+$ui = Join-Path $root "build\$uiName"
+foreach ($path in @($source, $ui, $regAsm)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file missing: $path (run Build.cmd first)" }
+}
+# Normally the add-in has SolidWorks' API types built in and needs no interop DLLs. If Build.ps1 had to reference
+# them instead, copy just the ones it references; stale copies left by earlier installs are removed below.
+$referenced = @([Reflection.Assembly]::ReflectionOnlyLoadFrom($source).GetReferencedAssemblies() |
+    Where-Object { $_.Name -like 'SolidWorks.Interop.*' } | ForEach-Object { "$($_.Name).dll" })
+$dependencies = @($referenced | ForEach-Object { Join-Path $SolidWorksDirectory $_ })
+foreach ($path in $dependencies) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file missing: $path" }
+}
+
+$iconSource = Join-Path $root 'icons\addin'
+$icons = @(Get-ChildItem -LiteralPath $iconSource -Filter 'auto-export_*.png' -File -ErrorAction SilentlyContinue)
+if ($icons.Count -eq 0) { throw "Required files missing: the add-in icons in $iconSource" }
+
+New-Item -ItemType Directory -Path $destination -Force | Out-Null
+foreach ($name in $interop) {
+    $path = Join-Path $destination $name
+    if (($referenced -notcontains $name) -and (Test-Path -LiteralPath $path)) { Remove-Item -LiteralPath $path }
+}
+Copy-Item -LiteralPath (@($source, $ui) + $dependencies) -Destination $destination -Force
+$iconDestination = Join-Path $destination 'icons'
+New-Item -ItemType Directory -Path $iconDestination -Force | Out-Null
+Copy-Item -LiteralPath $icons.FullName -Destination $iconDestination -Force
+# Files extracted from a downloaded ZIP carry a "blocked" mark that can stop SolidWorks loading them.
+Get-ChildItem -LiteralPath $destination -File -Recurse | Unblock-File
+& $regAsm $dll /codebase
+if ($LASTEXITCODE -ne 0) { throw "Registration failed ($LASTEXITCODE)." }
+Write-Host 'Installed. Open SolidWorks and enable Auto Export in Tools > Add-Ins.'

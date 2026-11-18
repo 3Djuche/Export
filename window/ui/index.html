@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Auto Export</title><link rel="stylesheet" href="style.css"><script src="window.js" defer></script></head>
+<body>
+
+<div id="main-page" class="app">
+  <header class="toolbar">
+    <select id="document-select" aria-label="Part or assembly" title="The part or assembly being exported. Lists the parts and assemblies open in SolidWorks; choose one to scan it."></select>
+    <button type="button" id="refresh" class="icon-button" title="Refresh: scan the selected part or assembly again" aria-label="Refresh"><img src="icons/refresh-data.svg" alt=""></button>
+    <label class="check" id="all-configurations-option" hidden title="List every configuration of this part, each exported separately"><input type="checkbox" id="all-configurations"> Every configuration</label>
+    <span class="spacer"></span>
+    <button type="button" id="open-folder" class="icon-button" title="Open the export folder" aria-label="Open the export folder"><img src="icons/folder.svg" alt=""></button>
+    <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><img src="icons/settings.svg" alt=""></button>
+  </header>
+  <div id="confirm" class="banner" hidden><span id="confirm-text"></span><button type="button" id="confirm-yes">Switch</button><button type="button" id="confirm-no">Cancel</button></div>
+
+  <div class="filters">
+    <div id="kind-filters" class="segmented" role="group" aria-label="Show"></div>
+    <label class="check"><input type="checkbox" id="checked-only"> Checked only</label>
+    <input type="search" id="search" placeholder="Search names, configurations and files" aria-label="Search names, configurations and files">
+  </div>
+
+  <main class="workspace">
+    <section class="table-pane" aria-label="Parts and assemblies">
+      <div class="table-scroll">
+        <table class="grid">
+          <thead><tr>
+            <th class="col-select"><input type="checkbox" id="select-all" aria-label="Check every row shown"></th>
+            <th class="col-name">Name</th>
+            <th class="col-category">Type</th>
+            <th class="col-config">Configuration</th>
+            <th class="col-qty numeric">Qty</th>
+            <th class="col-files">Files</th>
+            <th class="col-notes">Notes</th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="empty-note" class="empty" hidden></p>
+      </div>
+      <div class="selection-bar">
+        <span id="selection-count"></span>
+      </div>
+    </section>
+
+    <aside class="details" aria-labelledby="details-title">
+      <h2 id="details-title">No row selected</h2>
+      <div class="preview-box">
+        <img id="preview" alt="Preview saved in the file" hidden>
+        <p id="no-preview" class="empty">No preview</p>
+      </div>
+      <dl id="details-facts" class="facts"></dl>
+      <div id="details-flats" hidden>
+        <h3>Flat patterns</h3>
+        <table class="grid compact"><thead><tr><th>Cut-list item</th><th>Thickness</th><th class="numeric">Qty</th></tr></thead><tbody id="flat-rows"></tbody></table>
+      </div>
+      <div id="details-files" hidden>
+        <h3>Files</h3>
+        <ul id="file-list" class="file-list"></ul>
+      </div>
+      <p id="details-problem" class="note error" hidden></p>
+    </aside>
+  </main>
+
+  <section class="templates" aria-labelledby="export-title">
+    <div class="templates-head">
+      <h2 id="export-title">Export</h2>
+      <span id="preset-indicator" class="hint"></span>
+      <span class="spacer"></span>
+      <button type="button" id="reset" title="Restore the default formats, file names and folder">Reset to defaults</button>
+    </div>
+    <div class="export-grid">
+      <span class="row-label">3D formats</span>
+      <div id="format-choices" class="chips" role="group" aria-label="3D formats"></div>
+
+      <label for="flat-format" class="row-label">Flat patterns</label>
+      <div class="field-line">
+        <select id="flat-format">
+          <option value="none">Off</option>
+          <option value="dxf">DXF</option>
+          <option value="dwg">DWG</option>
+        </select>
+        <span id="flat-hint" class="hint">One file per sheet-metal cut-list item, at 1:1, straight from the part.</span>
+      </div>
+
+      <label for="name-template" class="row-label">File names</label>
+      <div class="field-line">
+        <input id="name-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for 3D files. The extension is added.">
+        <label for="flat-template">Flat patterns</label>
+        <input id="flat-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for flat-pattern files. The extension is added.">
+      </div>
+      <span></span>
+      <p id="template-help" class="hint template-help">Fields: <code>{name}</code> <code>{config}</code> <code>{qty}</code> <code>{material}</code> <code>{description}</code> <code>{prop:Name}</code>; flat patterns also <code>{item}</code> <code>{thickness}</code> <code>{length}</code> <code>{width}</code>. A blank field drops the separator next to it.</p>
+
+      <label for="output-location" class="row-label">Save to</label>
+      <div class="field-line">
+        <select id="output-location">
+          <option value="document">The scanned document's folder</option>
+          <option value="custom">This folder</option>
+        </select>
+        <input id="output-folder" class="folder" spellcheck="false" autocomplete="off" placeholder="C:\Exports" aria-label="Folder to export to">
+        <button type="button" id="browse">Browse...</button>
+        <label for="subfolder">Subfolder</label>
+        <input id="subfolder" class="short" spellcheck="false" autocomplete="off" placeholder="(none)">
+      </div>
+    </div>
+  </section>
+
+  <footer class="statusbar">
+    <div class="messages">
+      <div id="status" role="status"></div>
+      <p id="host-status" role="status"></p>
+      <progress id="progress" value="0" max="1" hidden></progress>
+      <button type="button" id="stop-waiting" hidden title="Stop waiting for SolidWorks and use the window again. If SolidWorks finishes later, its result is ignored.">Stop waiting</button>
+    </div>
+    <button id="stop-export" type="button" hidden title="Finish the file being written, then stop">Stop</button>
+    <button id="cancel" type="button">Close</button>
+    <button id="export" type="button" class="primary" disabled>Export</button>
+  </footer>
+</div>
+
+<section id="settings-panel" class="page" hidden aria-labelledby="settings-title">
+  <header class="toolbar"><h2 id="settings-title">Settings</h2><span class="spacer"></span><span id="app-version" class="hint"></span><button type="button" id="close-settings">Back</button></header>
+  <div class="settings-layout">
+    <nav aria-label="Settings sections">
+      <button type="button" data-settings-tab="options" aria-pressed="true">Export options</button>
+      <button type="button" data-settings-tab="appearance" aria-pressed="false">Appearance</button>
+      <button type="button" data-settings-tab="presets" aria-pressed="false">Presets</button>
+      <button type="button" data-settings-tab="reference" aria-pressed="false">Field reference</button>
+    </nav>
+    <div class="settings-content">
+      <div class="settings-group" data-settings-page="options">
+        <fieldset>
+          <legend>STEP</legend>
+          <div class="field-row" role="radiogroup" aria-label="STEP application protocol"><span>Protocol</span>
+            <label class="check"><input type="radio" name="step-ap" value="203"> AP203</label>
+            <label class="check"><input type="radio" name="step-ap" value="214"> AP214</label>
+            <label class="check"><input type="radio" name="step-ap" value="242"> AP242</label>
+          </div>
+          <p class="hint">AP214 keeps colors and is what most CAM and CAD programs expect. AP242 needs a recent SolidWorks.</p>
+        </fieldset>
+        <fieldset>
+          <legend>Flat patterns (DXF and DWG)</legend>
+          <div class="field-row"><label for="dxf-version">File version</label><select id="dxf-version"></select></div>
+          <p class="hint">Older laser, plasma and punch software may need R12 or R2000.</p>
+          <span>Include, besides the outline and holes:</span>
+          <label class="check"><input type="checkbox" data-flat-option="4"> Bend lines</label>
+          <label class="check"><input type="checkbox" data-flat-option="64"> Forming tools</label>
+          <label class="check"><input type="checkbox" data-flat-option="32"> Library features</label>
+          <label class="check"><input type="checkbox" data-flat-option="8"> Sketches</label>
+          <label class="check"><input type="checkbox" data-flat-option="2"> Hidden edges</label>
+          <label class="check"><input type="checkbox" data-flat-option="16"> Merge coplanar faces</label>
+        </fieldset>
+        <fieldset>
+          <legend>Folders</legend>
+          <label class="check"><input type="checkbox" id="folder-per-format"> Put each format in its own folder (STEP, DXF, ...)</label>
+          <span>Sort flat patterns into folders by</span>
+          <label class="check sub-option"><input type="radio" name="flat-grouping" value="none"> Nothing (all together)</label>
+          <label class="check sub-option"><input type="radio" name="flat-grouping" value="thickness"> Thickness</label>
+          <label class="check sub-option"><input type="radio" name="flat-grouping" value="material"> Material and thickness</label>
+        </fieldset>
+        <fieldset>
+          <legend>When a file is already there</legend>
+          <label class="check"><input type="radio" name="conflict" value="replace"> Replace it</label>
+          <label class="check"><input type="radio" name="conflict" value="skip"> Leave it and skip that file</label>
+          <label class="check"><input type="radio" name="conflict" value="number"> Keep both (the new one is named "Name (2)")</label>
+        </fieldset>
+        <fieldset>
+          <legend>Scanning assemblies</legend>
+          <label class="check"><input type="checkbox" id="include-subassemblies"> List sub-assemblies, so they can be exported as a whole</label>
+          <label class="check"><input type="checkbox" id="uncheck-toolbox"> Leave Toolbox parts unchecked</label>
+          <label class="check"><input type="checkbox" id="uncheck-excluded"> Leave components excluded from the bill of materials unchecked</label>
+          <p class="hint">Suppressed components and envelopes are never listed.</p>
+        </fieldset>
+        <fieldset>
+          <legend>After exporting</legend>
+          <label class="check"><input type="checkbox" id="open-folder-after"> Open the export folder</label>
+        </fieldset>
+        <p class="hint">Other export options, such as STL resolution and units or IGES surface type, come from SolidWorks' own Tools &gt; Options &gt; System Options &gt; Export.</p>
+      </div>
+      <div class="settings-group" data-settings-page="appearance" hidden>
+        <fieldset>
+          <legend>Window</legend>
+          <div class="field-row" role="radiogroup" aria-label="Theme"><span>Theme</span>
+            <label class="check"><input type="radio" name="theme" value="white"> White</label>
+            <label class="check"><input type="radio" name="theme" value="offwhite"> Off-white</label>
+            <label class="check"><input type="radio" name="theme" value="gray"> Gray</label>
+            <label class="check"><input type="radio" name="theme" value="black"> Black</label>
+          </div>
+          <div class="field-row"><label for="font-family">Font</label>
+          <select id="font-family">
+            <option value="Segoe UI">Segoe UI (default)</option>
+            <option value="Arial">Arial</option>
+            <option value="Bahnschrift">Bahnschrift</option>
+            <option value="Calibri">Calibri</option>
+            <option value="Cambria">Cambria</option>
+            <option value="Century Gothic">Century Gothic</option>
+            <option value="Consolas">Consolas</option>
+            <option value="Georgia">Georgia</option>
+            <option value="Tahoma">Tahoma</option>
+            <option value="Trebuchet MS">Trebuchet MS</option>
+            <option value="Verdana">Verdana</option>
+          </select></div>
+          <p class="hint">The first time Auto Export opens, it uses Auto Cut List's theme and font if that add-in is installed.</p>
+        </fieldset>
+      </div>
+      <div class="settings-group" data-settings-page="presets" hidden>
+        <p id="preset-active" class="hint"></p>
+        <fieldset>
+          <legend>Saved presets</legend>
+          <p class="hint">A preset keeps the formats, file names, folder and export options, for example one for the laser shop and one for customers.</p>
+          <select id="preset-list" size="7" aria-label="Saved presets"></select>
+          <div class="field-row"><label for="preset-name">Name</label>
+          <input id="preset-name" maxlength="80" autocomplete="off" placeholder="Name for a new preset, or a new name for the selected one"></div>
+          <div class="button-row">
+            <button type="button" id="preset-store">Save current settings as preset</button>
+            <button type="button" id="preset-load">Load</button>
+            <button type="button" id="preset-rename">Rename</button>
+            <button type="button" id="preset-delete">Delete</button>
+          </div>
+          <div class="button-row">
+            <button type="button" id="preset-export">Export to file...</button>
+            <button type="button" id="preset-import">Import from file...</button>
+          </div>
+          <div id="preset-confirm" class="banner" hidden>
+            <span id="preset-confirm-text"></span>
+            <button type="button" id="preset-confirm-yes">Replace</button>
+            <button type="button" id="preset-confirm-no">Cancel</button>
+          </div>
+          <output id="preset-status" role="status"></output>
+        </fieldset>
+      </div>
+      <div class="settings-group" data-settings-page="reference" hidden>
+        <fieldset>
+          <legend>Fields for every file name</legend>
+          <table class="grid reference">
+            <thead><tr><th>Field</th><th>Inserts</th></tr></thead>
+            <tbody>
+              <tr><td><code>{name}</code></td><td>The part or assembly file name, without its extension</td></tr>
+              <tr><td><code>{config}</code></td><td>The configuration exported</td></tr>
+              <tr><td><code>{qty}</code></td><td>How many the scanned assembly uses (for a flat pattern, times the bodies in its cut-list item)</td></tr>
+              <tr><td><code>{material}</code></td><td>The material assigned in SolidWorks</td></tr>
+              <tr><td><code>{description}</code></td><td>The Description property (for a flat pattern, its cut-list item's, as Auto Cut List writes it)</td></tr>
+              <tr><td><code>{prop:Name}</code></td><td>Any custom property, for example <code>{prop:Part Number}</code> or <code>{prop:Revision}</code></td></tr>
+            </tbody>
+          </table>
+        </fieldset>
+        <fieldset>
+          <legend>Fields for flat-pattern file names</legend>
+          <table class="grid reference">
+            <thead><tr><th>Field</th><th>Inserts</th></tr></thead>
+            <tbody>
+              <tr><td><code>{item}</code></td><td>The cut-list item's name; blank when the part has a single flat pattern</td></tr>
+              <tr><td><code>{thickness}</code></td><td>Sheet Metal Thickness from the cut list</td></tr>
+              <tr><td><code>{length}</code> <code>{width}</code></td><td>The flat pattern's bounding box from the cut list</td></tr>
+            </tbody>
+          </table>
+        </fieldset>
+        <fieldset>
+          <legend>How names are cleaned up</legend>
+          <p class="hint">Characters Windows doesn't allow in file names (<code>\ / : * ? " &lt; &gt; |</code>) become <code>_</code>. A field with nothing to insert is left out together with the spaces, hyphens or underscores before it, so <code>{name}_{item}</code> is just <code>Bracket</code> for a part with one flat pattern. When two files would get the same name, the configuration is added, and failing that a number.</p>
+        </fieldset>
+      </div>
+    </div>
+  </div>
+  <footer class="statusbar"><div class="messages"><output id="save-status" role="status"></output></div><button id="save" type="button" class="primary" disabled>Save settings</button></footer>
+</section>
+
+</body>
+</html>
