@@ -14,12 +14,21 @@ two work together: flat-pattern file names can use the Description that Auto Cut
 - **Scans** the active part or assembly (or any open one): each unique part and sub-assembly, in the configuration the
   assembly uses, with how many there are in all. Toolbox parts and components excluded from the BOM are listed but left
   unchecked; suppressed components and envelopes are left out.
-- **3D formats:** STEP (AP203, AP214 or AP242), IGES, Parasolid (x_t and x_b), ACIS, STL, 3MF, AMF, VRML, 3D XML and
-  eDrawings, several at once.
+- **Bodies:** each multibody part (weldments included) lists its bodies under it, one per cut-list item, and any of
+  them can be exported on its own.
+- **Drawings:** each model's drawing is found beside it and listed under it (and in a Drawings tab), ready to save
+  as PDF (every sheet), DXF, DWG or eDrawings.
+- **Formats per row:** each part, assembly and body has its own formats, chosen in its row: STEP (AP203, AP214 or
+  AP242), IGES, Parasolid (x_t and x_b), ACIS, STL, 3MF, AMF, VRML, 3D XML and eDrawings, several at once. Rows start
+  from defaults per kind (assemblies, parts, sheet metal, bodies), and one row's formats can be copied to all checked rows.
 - **Flat patterns:** one DXF or DWG per sheet-metal cut-list item, at 1:1 straight from the part (no drawing), with
   bend lines, forming tools, sketches and the rest as you choose, in the DXF/DWG version your cutting software needs.
-- **File names** from templates (`{name}`, `{config}`, `{qty}`, `{material}`, `{description}`, `{prop:Any property}`, and
-  for flat patterns `{item}`, `{thickness}`, `{length}`, `{width}`), shown in the table before anything is written.
+  Multibody sheet metal exports one file per body, or all of a part's flat patterns in one DXF, laid out side by side
+  without overlapping and labeled with their quantities. In DXF files, bend lines go on their own layer with your color,
+  line type and line weight, and each bend can get a note (UP 90° R0.030).
+- **File names** from templates for parts, bodies and flat patterns (`{name}`, `{config}`, `{qty}`, `{material}`,
+  `{description}`, `{prop:Any property}`, and for bodies and flat patterns `{item}`, `{thickness}`, `{length}`,
+  `{width}`), shown in the table before anything is written.
 - **Folders:** next to the document or in a folder you choose, with a subfolder, a folder per format, and flat patterns
   sorted by thickness or by material and thickness.
 - Replace, skip or keep both when a file is already there; a progress bar and Stop; presets you can share.
@@ -44,8 +53,9 @@ The add-in is installed to `C:\Program Files\Auto Export for SolidWorks`. IT can
 ## Quick start
 
 1. Open an assembly and choose **Tools > Auto Export > Export Files**.
-2. Check the rows to export and the formats in the **Export** bar. Each row shows the files it will write.
-3. Choose **Flat patterns: DXF** to get the sheet metal's flat patterns too.
+2. Check the rows to export. Each row's **Formats** column says what it's exported in (STEP, plus DXF flat patterns
+   for sheet metal, to start with); click it to change that row. Each row shows the files it will write.
+3. To change what every row of a kind starts with, use **Settings > Export options > Formats rows start with**.
 4. Click **Export**. The files go to an `Exports` folder next to the assembly unless you choose another.
 
 ## Build from source
@@ -66,7 +76,7 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | Folder | What's in it |
 |---|---|
 | (top) | `Build.cmd`, `Test.cmd`, `Install.cmd` and `Package.cmd` (double-click these) and this README |
-| `addin/` | The SolidWorks add-in (`AutoExport.cs`, built as `AutoExport.dll`) |
+| `addin/` | The SolidWorks add-in (`AutoExport.cs`, and `Dxf.cs`, which finishes flat-pattern DXF files), built as `AutoExport.dll` |
 | `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`) |
 | `icons/window/` | The window's icons; Build copies them into `window/ui/icons` |
 | `icons/app/` | The program icon: `auto-export.svg` (master), `auto-export.png` and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
@@ -82,7 +92,9 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 Double-click **Test.cmd** (or run `.\scripts\Test.ps1`) after building. Neither set of tests needs SolidWorks.
 
 - **Add-in tests** (`tests/AddInTests.cs`): path checks, what happens to existing files, the Open folder choice, settings
-  clean-up, file-name stems, Stop requests, and request numbering in replies.
+  clean-up, file-name stems, Stop requests, request numbering in replies, and finishing DXF files (finding and restyling
+  bend lines, adding layers and line types, lining up and writing bend notes, and combining a part's flat patterns into
+  one file) on small R12 and R2000 files.
 - **Window tests** (`tests/*.test.js`): the window against a simulated add-in: file names and folders, collisions,
   default checks, export requests, progress, results, settings and presets. They need [Node.js](https://nodejs.org) 20
   or later and are skipped without it. To run them on their own: `cd tests`, `npm install`, `npm test`.

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Auto Export</title><link rel="stylesheet" href="style.css"><script src="window.js" defer></script></head>
+<head><meta charset="utf-8"><title>Auto Export</title><link rel="stylesheet" href="style.css"><script src="viewer.js" defer></script><script src="window.js" defer></script></head>
 <body>
 
 <div id="main-page" class="app">
@@ -28,8 +28,9 @@
             <th class="col-select"><input type="checkbox" id="select-all" aria-label="Check every row shown"></th>
             <th class="col-name">Name</th>
             <th class="col-category">Type</th>
-            <th class="col-config">Configuration</th>
+            <th class="col-config" title="Configuration">Config.</th>
             <th class="col-qty numeric">Qty</th>
+            <th class="col-formats">Formats</th>
             <th class="col-files">Files</th>
             <th class="col-notes">Notes</th>
           </tr></thead>
@@ -42,12 +43,27 @@
       </div>
     </section>
 
+    <div id="format-menu" class="format-menu" role="dialog" aria-labelledby="format-menu-title" hidden>
+      <div id="format-menu-title" class="format-menu-title"></div>
+      <div id="format-menu-models-heading" class="format-menu-heading">3D</div>
+      <div id="format-menu-models" class="format-menu-group"></div>
+      <div id="format-menu-flats-heading" class="format-menu-heading">Flat pattern</div>
+      <div id="format-menu-flats" class="format-menu-group"></div>
+      <p id="format-menu-note" class="hint format-menu-note" hidden></p>
+      <div class="format-menu-buttons">
+        <button type="button" id="format-menu-defaults" title="Go back to the formats this kind of row starts with (set in Settings)">Use defaults</button>
+        <button type="button" id="format-menu-copy" title="Give every checked row these formats (where they apply)">Copy to checked rows</button>
+      </div>
+    </div>
+
     <aside class="details" aria-labelledby="details-title">
       <h2 id="details-title">No row selected</h2>
       <div class="preview-box">
         <img id="preview" alt="Preview saved in the file" hidden>
+        <canvas id="viewer" width="448" height="280" tabindex="0" title="Drag to rotate, scroll to zoom, right-drag to pan. Double-click to reset." aria-label="Body preview" role="img" hidden></canvas>
         <p id="no-preview" class="empty">No preview</p>
       </div>
+      <small id="rotate-hint" class="hint" hidden>Drag to rotate, scroll to zoom, right-drag to pan, double-click to reset</small>
       <dl id="details-facts" class="facts"></dl>
       <div id="details-flats" hidden>
         <h3>Flat patterns</h3>
@@ -66,30 +82,22 @@
       <h2 id="export-title">Export</h2>
       <span id="preset-indicator" class="hint"></span>
       <span class="spacer"></span>
-      <button type="button" id="reset" title="Restore the default formats, file names and folder">Reset to defaults</button>
+      <button type="button" id="reset" title="Restore the default file names and folder">Reset to defaults</button>
     </div>
     <div class="export-grid">
-      <span class="row-label">3D formats</span>
-      <div id="format-choices" class="chips" role="group" aria-label="3D formats"></div>
-
-      <label for="flat-format" class="row-label">Flat patterns</label>
-      <div class="field-line">
-        <select id="flat-format">
-          <option value="none">Off</option>
-          <option value="dxf">DXF</option>
-          <option value="dwg">DWG</option>
-        </select>
-        <span id="flat-hint" class="hint">One file per sheet-metal cut-list item, at 1:1, straight from the part.</span>
-      </div>
-
       <label for="name-template" class="row-label">File names</label>
       <div class="field-line">
-        <input id="name-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for 3D files. The extension is added.">
+        <span>Parts</span>
+        <input id="name-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" aria-label="Part and assembly file names" title="Name for parts and assemblies. The extension is added.">
+        <label for="body-template">Bodies</label>
+        <input id="body-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for bodies exported on their own. The extension is added.">
+        <label for="drawing-template">Drawings</label>
+        <input id="drawing-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for drawings. The extension is added.">
         <label for="flat-template">Flat patterns</label>
         <input id="flat-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for flat-pattern files. The extension is added.">
       </div>
       <span></span>
-      <p id="template-help" class="hint template-help">Fields: <code>{name}</code> <code>{config}</code> <code>{qty}</code> <code>{material}</code> <code>{description}</code> <code>{prop:Name}</code>; flat patterns also <code>{item}</code> <code>{thickness}</code> <code>{length}</code> <code>{width}</code>. A blank field drops the separator next to it.</p>
+      <p id="template-help" class="hint template-help">Fields: <code>{name}</code> <code>{config}</code> <code>{qty}</code> <code>{material}</code> <code>{description}</code> <code>{prop:Name}</code> (a drawing's come from its model); bodies and flat patterns also <code>{item}</code> <code>{thickness}</code> <code>{length}</code> <code>{width}</code>. A blank field drops the separator next to it.</p>
 
       <label for="output-location" class="row-label">Save to</label>
       <div class="field-line">
@@ -97,8 +105,8 @@
           <option value="document">The scanned document's folder</option>
           <option value="custom">This folder</option>
         </select>
-        <input id="output-folder" class="folder" spellcheck="false" autocomplete="off" placeholder="C:\Exports" aria-label="Folder to export to">
-        <button type="button" id="browse">Browse...</button>
+        <input id="output-folder" class="folder" spellcheck="false" autocomplete="off" placeholder="Click Browse to choose a folder" aria-label="Folder to export to">
+        <button type="button" id="browse" title="Choose the folder to export to">Browse...</button>
         <label for="subfolder">Subfolder</label>
         <input id="subfolder" class="short" spellcheck="false" autocomplete="off" placeholder="(none)">
       </div>
@@ -130,6 +138,18 @@
     <div class="settings-content">
       <div class="settings-group" data-settings-page="options">
         <fieldset>
+          <legend>Formats rows start with</legend>
+          <p class="hint">Each row in the table starts with its kind's formats; change any row in its Formats column. DXF and DWG are flat patterns, one file per sheet-metal cut-list item, at 1:1 straight from the part; DXF (1 file) puts all of a part's flat patterns in one DXF, side by side.</p>
+          <div class="table-scroll defaults-scroll">
+            <table class="grid compact format-defaults">
+              <thead><tr id="defaults-head"></tr></thead>
+              <tbody id="defaults-body"></tbody>
+            </table>
+          </div>
+          <div class="field-row"><span>Drawings</span><div id="defaults-drawings" class="chips" role="group" aria-label="Formats drawings start with"></div></div>
+          <p class="hint">Drawing PDFs have every sheet. Drawing DXF and DWG files follow SolidWorks' own option for drawings with several sheets (Tools &gt; Options &gt; System Options &gt; Export), and go in folders of their own, apart from flat patterns.</p>
+        </fieldset>
+        <fieldset>
           <legend>STEP</legend>
           <div class="field-row" role="radiogroup" aria-label="STEP application protocol"><span>Protocol</span>
             <label class="check"><input type="radio" name="step-ap" value="203"> AP203</label>
@@ -149,6 +169,73 @@
           <label class="check"><input type="checkbox" data-flat-option="8"> Sketches</label>
           <label class="check"><input type="checkbox" data-flat-option="2"> Hidden edges</label>
           <label class="check"><input type="checkbox" data-flat-option="16"> Merge coplanar faces</label>
+          <span>When a part's flat patterns are in one file (DXF, all in one):</span>
+          <label class="check"><input type="checkbox" id="label-combined"> Label each one with its Description (or cut-list item) and quantity</label>
+          <p class="hint">They're laid out in rows without overlapping, with a gap of a tenth of the largest one between them.</p>
+        </fieldset>
+        <fieldset id="bend-settings">
+          <legend>Bend lines in DXF files</legend>
+          <label class="check"><input type="checkbox" id="bend-styling"> Put bend lines on their own layer</label>
+          <div class="field-row sub-option">
+            <label for="bend-layer">Layer</label><input id="bend-layer" class="narrow" maxlength="64" spellcheck="false" autocomplete="off">
+            <label for="bend-color">Color</label>
+            <select id="bend-color">
+            <option value="1">Red</option>
+            <option value="2">Yellow</option>
+            <option value="3">Green</option>
+            <option value="4">Cyan</option>
+            <option value="5">Blue</option>
+            <option value="6">Magenta</option>
+            <option value="7">White or black</option>
+            <option value="8">Dark gray</option>
+            <option value="9">Light gray</option>
+            </select>
+          </div>
+          <div class="field-row sub-option">
+            <label for="bend-linetype">Line type</label>
+            <select id="bend-linetype">
+              <option value="CONTINUOUS">Continuous</option>
+              <option value="DASHED">Dashed</option>
+              <option value="CENTER">Center</option>
+              <option value="PHANTOM">Phantom</option>
+              <option value="HIDDEN">Hidden</option>
+            </select>
+            <label for="bend-lineweight">Line weight</label>
+            <select id="bend-lineweight">
+            <option value="-3">Default</option>
+            <option value="0">0.00 mm</option>
+            <option value="5">0.05 mm</option>
+            <option value="9">0.09 mm</option>
+            <option value="13">0.13 mm</option>
+            <option value="15">0.15 mm</option>
+            <option value="18">0.18 mm</option>
+            <option value="20">0.20 mm</option>
+            <option value="25">0.25 mm</option>
+            <option value="30">0.30 mm</option>
+            <option value="35">0.35 mm</option>
+            <option value="40">0.40 mm</option>
+            <option value="50">0.50 mm</option>
+            <option value="53">0.53 mm</option>
+            <option value="60">0.60 mm</option>
+            <option value="70">0.70 mm</option>
+            <option value="80">0.80 mm</option>
+            <option value="90">0.90 mm</option>
+            <option value="100">1.00 mm</option>
+            <option value="106">1.06 mm</option>
+            <option value="120">1.20 mm</option>
+            <option value="140">1.40 mm</option>
+            <option value="158">1.58 mm</option>
+            <option value="200">2.00 mm</option>
+            <option value="211">2.11 mm</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" id="bend-notes"> Add a bend note at each bend line</label>
+          <div class="field-row sub-option">
+            <label for="bend-note-format">Note</label><input id="bend-note-format" spellcheck="false" autocomplete="off" aria-describedby="bend-note-help">
+            <label for="bend-note-height">Height (mm)</label><input id="bend-note-height" class="number" type="number" min="0.5" max="50" step="0.5">
+          </div>
+          <p id="bend-note-help" class="hint sub-option">Fields: <code>{direction}</code> (UP or DOWN), <code>{angle}</code> (degrees), <code>{radius}</code> (inside radius, in the file's units). Notes go on their own layer, named after the bend-line layer with _NOTES added.</p>
+          <p id="bend-hint" class="hint">These apply to DXF files, and need Bend lines (above). DWG files are written as SolidWorks makes them. Line weights need DXF version R2000 or later. Each flat pattern is exported twice to tell its bend lines apart, so DXF export takes a little longer.</p>
         </fieldset>
         <fieldset>
           <legend>Folders</legend>
@@ -165,10 +252,12 @@
           <label class="check"><input type="radio" name="conflict" value="number"> Keep both (the new one is named "Name (2)")</label>
         </fieldset>
         <fieldset>
-          <legend>Scanning assemblies</legend>
+          <legend>Scanning</legend>
           <label class="check"><input type="checkbox" id="include-subassemblies"> List sub-assemblies, so they can be exported as a whole</label>
           <label class="check"><input type="checkbox" id="uncheck-toolbox"> Leave Toolbox parts unchecked</label>
           <label class="check"><input type="checkbox" id="uncheck-excluded"> Leave components excluded from the bill of materials unchecked</label>
+          <label class="check"><input type="checkbox" id="find-other-drawings"> Find drawings with other names too (checks every drawing in each model's folder, which is slower)</label>
+          <p class="hint">Each model's drawing is found beside it, under the same name, as SolidWorks names drawings, and only when the drawing really shows that model.</p>
           <p class="hint">Suppressed components and envelopes are never listed.</p>
         </fieldset>
         <fieldset>
@@ -200,8 +289,23 @@
             <option value="Trebuchet MS">Trebuchet MS</option>
             <option value="Verdana">Verdana</option>
           </select></div>
-          <p class="hint">The first time Auto Export opens, it uses Auto Cut List's theme and font if that add-in is installed.</p>
         </fieldset>
+        <fieldset>
+          <legend>Body preview</legend>
+          <div class="field-row"><label for="display-style">Display style</label>
+          <select id="display-style">
+            <option value="wireframe">Wireframe</option>
+            <option value="shaded">Shaded</option>
+            <option value="edges">Shaded with edges</option>
+          </select></div>
+          <label class="check"><input id="shadows" type="checkbox"> Shadows</label>
+          <label class="check"><input id="gloss" type="checkbox"> Glossy lighting</label>
+          <label class="check"><input id="cartoon" type="checkbox"> Cartoon</label>
+          <label class="check"><input id="perspective" type="checkbox"> Perspective</label>
+          <label class="check"><input id="part-colors" type="checkbox"> Use the part's SolidWorks colors</label>
+          <p class="hint">Bodies are shown in 3D. Parts and assemblies show the preview saved in their file.</p>
+        </fieldset>
+        <p class="hint">The first time Auto Export opens, it uses Auto Cut List's theme, font and preview settings if that add-in is installed.</p>
       </div>
       <div class="settings-group" data-settings-page="presets" hidden>
         <p id="preset-active" class="hint"></p>
@@ -237,21 +341,21 @@
             <tbody>
               <tr><td><code>{name}</code></td><td>The part or assembly file name, without its extension</td></tr>
               <tr><td><code>{config}</code></td><td>The configuration exported</td></tr>
-              <tr><td><code>{qty}</code></td><td>How many the scanned assembly uses (for a flat pattern, times the bodies in its cut-list item)</td></tr>
+              <tr><td><code>{qty}</code></td><td>How many the scanned assembly uses (for a body or flat pattern, times the bodies in its cut-list item)</td></tr>
               <tr><td><code>{material}</code></td><td>The material assigned in SolidWorks</td></tr>
-              <tr><td><code>{description}</code></td><td>The Description property (for a flat pattern, its cut-list item's, as Auto Cut List writes it)</td></tr>
+              <tr><td><code>{description}</code></td><td>The Description property (for a body or flat pattern, its cut-list item's, as Auto Cut List writes it)</td></tr>
               <tr><td><code>{prop:Name}</code></td><td>Any custom property, for example <code>{prop:Part Number}</code> or <code>{prop:Revision}</code></td></tr>
             </tbody>
           </table>
         </fieldset>
         <fieldset>
-          <legend>Fields for flat-pattern file names</legend>
+          <legend>Fields for body and flat-pattern file names</legend>
           <table class="grid reference">
             <thead><tr><th>Field</th><th>Inserts</th></tr></thead>
             <tbody>
-              <tr><td><code>{item}</code></td><td>The cut-list item's name; blank when the part has a single flat pattern</td></tr>
-              <tr><td><code>{thickness}</code></td><td>Sheet Metal Thickness from the cut list</td></tr>
-              <tr><td><code>{length}</code> <code>{width}</code></td><td>The flat pattern's bounding box from the cut list</td></tr>
+              <tr><td><code>{item}</code></td><td>The cut-list item's name (or the body's, in a part with no cut list); for flat patterns, blank when the part has only one</td></tr>
+              <tr><td><code>{thickness}</code></td><td>Sheet Metal Thickness (or Thickness) from the cut list</td></tr>
+              <tr><td><code>{length}</code> <code>{width}</code></td><td>Bodies: the cut list's Length (a weldment's cut length) or bounding box; flat patterns: the bounding box</td></tr>
             </tbody>
           </table>
         </fieldset>

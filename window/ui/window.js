@@ -11,23 +11,25 @@ let settings;                 // the settings as shown, saved or not
 let savedSettings = "";       // the settings as last saved (JSON), to tell whether Save settings has anything to do
 let scan = {document: "", documentTitle: "", documentFolder: "", documentKind: ""};
 let documents = [];           // parts and assemblies open in SolidWorks: {key, title, kind}
-let rows = [];                // what the scan found: one row per part or assembly and configuration
+let rows = [];                // what the scan found: one row per part or assembly and configuration, each multibody
+                              // part followed by one row per body, and each model by its drawings
 const checked = new Set();    // row keys to export
+const rowFormats = new Map(); // row key -> the format keys chosen for that row; rows not here use their kind's defaults
 let filter = "all";           // rows shown: all, assembly, part or sheet
 let focusedKey = null;        // the row shown in the details pane
 let busy = false;
 let rescanNeeded = false;     // a scanning setting changed on the Settings page
 let lastFolder = "";          // where the last export wrote, for Open folder
-const previews = new Map();   // row key -> PNG data URL ("" for none)
+const previews = new Map();   // row key -> {image (PNG data URL or ""), and for bodies the mesh for the viewer}
 const previewsAsked = new Set();
 let results = new Map();      // lower-cased file path -> {status, file, message} from the last export
 let planned = {outputs: [], errors: []};
 
-const formatKeys = () => input.formats.map(format => format.key);
 // Settings a preset keeps: everything except the window's look.
-const presetKeys = ["Formats", "FlatFormat", "NameTemplate", "FlatNameTemplate", "OutputLocation", "OutputFolder", "Subfolder",
+const presetKeys = ["AssemblyFormats", "PartFormats", "SheetFormats", "BodyFormats", "NameTemplate", "FlatNameTemplate", "BodyNameTemplate", "OutputLocation", "OutputFolder", "Subfolder",
     "FolderPerFormat", "FlatGrouping", "Conflict", "StepAP", "DxfVersion", "FlatOptions", "UncheckToolbox", "UncheckExcluded",
-    "IncludeSubassemblies", "AllConfigurations", "OpenFolder"];
+    "IncludeSubassemblies", "AllConfigurations", "OpenFolder", "DrawingFormats", "DrawingNameTemplate", "FindOtherDrawings", "LabelCombined", "BendStyling", "BendLayer", "BendColor", "BendLinetype", "BendLineweight",
+    "BendNotes", "BendNoteHeight", "BendNoteFormat"];
 
 // ---------------------------------------------------------------------------------------------------------------
 // File names
@@ -49,8 +51,24 @@ function property(map, name) {
     return key === undefined ? "" : String(map[key] ?? "");
 }
 
-// The values a template can use for a row, or for one of its flat patterns.
+// The values a template can use for a row, a body row, or one of a part's flat patterns. A drawing has its own
+// name and its model's configuration, quantity, material and Description.
 function fieldValues(row, flat) {
+    if (row.kind === "drawing") {
+        const model = row.model;
+        return {name: row.name, config: model?.configuration ?? "", qty: String(model?.quantity ?? 1), material: model?.material ?? "",
+            description: property(model?.properties, "Description")};
+    }
+    if (row.kind === "body") {
+        const own = row.properties;
+        return {
+            name: row.name, config: row.configuration, qty: String(row.quantity), material: row.material ?? "", item: row.item,
+            description: property(own, "Description") || property(row.parent.properties, "Description"),
+            thickness: property(own, "Sheet Metal Thickness") || property(own, "Thickness"),
+            length: property(own, "Length") || property(own, "Bounding Box Length"),
+            width: property(own, "Width") || property(own, "Bounding Box Width")
+        };
+    }
     const values = {
         name: row.name, config: row.configuration, qty: String(row.quantity ?? 1), material: row.material ?? "",
         description: property(row.properties, "Description")
@@ -67,9 +85,10 @@ function fieldValues(row, flat) {
     return values;
 }
 
-// The fields in a template this kind of file doesn't have, for the error message.
-function unknownFields(template, flat) {
-    const allowed = flat ? [...commonFields, ...flatFields] : commonFields;
+// The fields in a template this kind of file doesn't have, for the error message. `kind` is "model", "body" or
+// "flat"; bodies and flat patterns have the cut-list fields too.
+function unknownFields(template, kind) {
+    const allowed = kind === "model" ? commonFields : [...commonFields, ...flatFields];
     return [...String(template ?? "").matchAll(/\{([^{}]*)\}/g)].map(match => match[1].trim())
         .filter(field => !/^prop:.+/i.test(field) && !allowed.includes(field.toLowerCase()));
 }
@@ -85,8 +104,11 @@ function renderName(template, row, flat) {
         parts.push({literal: text.slice(last, match.index)});
         const field = match[1].trim();
         let value;
-        if (/^prop:/i.test(field)) value = property(flat?.properties, field.slice(5)) || property(row.properties, field.slice(5));
-        else value = values[field.toLowerCase()];
+        if (/^prop:/i.test(field)) {
+            const name = field.slice(5);
+            value = property(flat?.properties, name) || property(row.properties, name) || property(row.parent?.properties, name) ||
+                property(row.model?.properties, name);
+        } else value = values[field.toLowerCase()];
         parts.push({value: cleanValue(value)});
         last = match.index + match[0].length;
     }
@@ -145,38 +167,226 @@ function flatFolder(row, flat) {
     return [cleanValue(values.material) || "No material", thickness].join(" ");
 }
 
-function enabledFormats() {
-    const wanted = String(settings.Formats ?? "").split(",").map(key => key.trim());
-    return input.formats.filter(format => wanted.includes(format.key));
+// ---------------------------------------------------------------------------------------------------------------
+// Formats per row
+// ---------------------------------------------------------------------------------------------------------------
+
+// The four kinds of row with their own default formats (Settings), and the setting that holds each.
+const kinds = [
+    {key: "assembly", name: "Assemblies", setting: "AssemblyFormats", flats: false},
+    {key: "part", name: "Parts", setting: "PartFormats", flats: false},
+    {key: "sheet", name: "Sheet-metal parts", setting: "SheetFormats", flats: true},
+    {key: "body", name: "Bodies", setting: "BodyFormats", flats: true}
+];
+const shortNames = {x_t: "x_t", x_b: "x_b", sat: "SAT", wrl: "VRML", "3dxml": "3D XML", dxfall: "DXF (1 file)", dwgall: "DWG (1 file)"};
+const shortName = key => shortNames[key] ?? [...input.formats, ...input.flatFormats, ...input.drawingFormats].find(format => format.key === key)?.name ?? key;
+// Drawings have formats of their own (PDF, DXF, DWG, eDrawings), so their defaults are set apart from the table.
+const drawingKind = {key: "drawing", name: "Drawings", setting: "DrawingFormats"};
+const kindFor = key => kinds.find(kind => kind.key === key) ?? drawingKind;
+const splitKeys = text => String(text ?? "").split(",").map(key => key.trim()).filter(Boolean);
+
+function kindOf(row) {
+    if (row.kind === "assembly" || row.kind === "body" || row.kind === "drawing") return row.kind;
+    return row.flats?.length ? "sheet" : "part";
+}
+
+// Whether the row has a flat pattern to write: a sheet-metal part, or a sheet-metal body of one.
+function hasFlat(row) {
+    if (row.kind === "body") return row.sheet && Boolean(row.parent.flats?.some(flat => flat.item === row.item));
+    return row.kind === "part" && (row.flats?.length ?? 0) > 0;
+}
+
+// Whether the row can have all its flat patterns in one file: a part with more than one.
+function canCombine(row) {
+    return row.kind === "part" && (row.flats?.length ?? 0) > 1;
+}
+
+// A part with more than one body is listed with its bodies under it. Its own formats are whole-part files (one
+// STEP of the part, one DXF or DWG of all its flat patterns); one file per body comes from its body rows.
+function multibody(row) {
+    return row.kind === "part" && rows.some(other => other.parent === row);
+}
+
+// The format keys a row can be exported in, in the order they're listed.
+function formatsFor(row) {
+    if (row.kind === "drawing") return input.drawingFormats.map(format => format.key);
+    const flats = !hasFlat(row) ? [] : multibody(row) ? input.flatFormats.filter(format => format.combined && canCombine(row))
+        : input.flatFormats.filter(format => !format.combined || canCombine(row));
+    return [...input.formats.map(format => format.key), ...flats.map(format => format.key)];
+}
+
+// A part's flat patterns as one, for naming and filing its combined file: what they share, "Mixed" where they differ.
+function combinedFlat(row) {
+    const flats = row.flats ?? [];
+    const properties = {};
+    for (const [name, value] of Object.entries(flats[0]?.properties ?? {}))
+        if (flats.every(flat => property(flat.properties, name) === value)) properties[name] = value;
+    for (const name of ["Sheet Metal Thickness", "Material"])
+        if (!(name in properties) && flats.some(flat => property(flat.properties, name))) properties[name] = "Mixed";
+    return {item: "", bodies: flats.reduce((sum, flat) => sum + (flat.bodies || 1), 0), properties};
+}
+
+// The formats a row will be exported in: its own choice, or its kind's defaults.
+function formatsOf(row) {
+    const chosen = rowFormats.get(row.key) ?? splitKeys(settings[kindFor(kindOf(row)).setting]);
+    return formatsFor(row).filter(key => chosen.includes(key));
+}
+
+function setRowFormats(row, keys) {
+    rowFormats.set(row.key, formatsFor(row).filter(key => keys.includes(key)));
+}
+
+// A multibody part's bodies are grouped with it, and an assembly's components (its parts and sub-assemblies, at
+// every level) with it. "Each body" or "Each component" for a format puts that format on every member that can have
+// it (flat patterns only on sheet-metal bodies; 3D formats only for assemblies) and checks them; turning it off takes
+// it off again and unchecks the members left with nothing to export. Checking or unchecking a part does the same to
+// its bodies; an assembly's checkbox is its own.
+function bodiesOf(row) {
+    return row.kind === "part" ? rows.filter(other => other.parent === row) : [];
+}
+
+// Whether a model row is inside the assembly, at any level, by the assemblies each row is directly in.
+function isInside(row, assembly) {
+    const seen = new Set();
+    const walk = keys => (keys ?? []).some(key => {
+        if (key === assembly.key) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return walk(rows.find(other => other.key === key)?.within);
+    });
+    return walk(row.within);
+}
+
+function componentsOf(row) {
+    return row.kind === "assembly" ? rows.filter(other => (other.kind === "part" || other.kind === "assembly") && other !== row && isInside(other, row)) : [];
+}
+
+function membersOf(row) {
+    return row.kind === "assembly" ? componentsOf(row) : bodiesOf(row);
+}
+
+// Rows whose checklist has Each and One file columns: multibody parts and assemblies with components.
+function grouped(row) {
+    return multibody(row) || componentsOf(row).length > 0;
+}
+
+// The members Each changes for a format. Toolbox and excluded components are left alone when Settings starts them
+// unchecked, so "Each component" doesn't pull in the hardware.
+function ableMembers(row, key) {
+    return membersOf(row).filter(member => formatsFor(member).includes(key) && (member.kind === "body" || defaultChecked(member)));
+}
+
+// For a format, how many of the row's members that can have it are exported in it: {on, of}; null when none can.
+function eachState(row, key) {
+    const able = ableMembers(row, key);
+    if (!able.length) return null;
+    return {on: able.filter(member => checked.has(member.key) && formatsOf(member).includes(key)).length, of: able.length};
+}
+
+function setEach(row, key, on) {
+    for (const member of ableMembers(row, key)) {
+        const keys = new Set(formatsOf(member));
+        if (on) keys.add(key); else keys.delete(key);
+        setRowFormats(member, [...keys]);
+        if (on) checked.add(member.key);
+        else if (formatsOf(member).length === 0) checked.delete(member.key);
+    }
+}
+
+// The formats Each can set: 3D and flat patterns for a part's bodies, 3D for an assembly's components.
+function eachFormats(row) {
+    return row.kind === "assembly" ? input.formats : [...input.formats, ...input.flatFormats.filter(format => !format.combined)];
+}
+
+// The format keys a row's members are exported in, all or some of them.
+function eachKeys(row) {
+    return eachFormats(row).map(format => format.key).filter(key => (eachState(row, key)?.on ?? 0) > 0);
+}
+
+// A part's bodies follow its checkbox: checked with it when they have something to export, unchecked with it.
+function checkBodies(part, on) {
+    for (const body of bodiesOf(part)) {
+        if (on && formatsOf(body).length) checked.add(body.key); else checked.delete(body.key);
+    }
+}
+
+// What a row's Formats button says. A multibody part adds what its bodies are exported in, an assembly what its
+// components are.
+function formatsText(row) {
+    const own = formatsOf(row).map(shortName);
+    const each = grouped(row) ? eachKeys(row).map(shortName) : [];
+    const parts = [];
+    if (own.length || !each.length) parts.push(own.length ? own.join(", ") : "None");
+    if (each.length) parts.push((row.kind === "assembly" ? "components: " : "bodies: ") + each.join(", "));
+    return parts.join(" \u00B7 ");
 }
 
 // Every file the export would write, in order, with names made unique, and anything stopping the export.
 function plan() {
     const errors = [];
     const outputs = [];
-    const badModel = unknownFields(settings.NameTemplate, false);
-    const badFlat = unknownFields(settings.FlatNameTemplate, true);
-    if (badModel.length) errors.push("File names: " + badModel.map(field => "{" + field + "}").join(" ") +
-        (badModel.every(field => flatFields.includes(field.toLowerCase())) ? " can only be used in flat-pattern names." : " isn't a field."));
-    if (badFlat.length && settings.FlatFormat !== "none")
-        errors.push("Flat-pattern names: " + badFlat.map(field => "{" + field + "}").join(" ") + " isn't a field.");
+    const badModel = unknownFields(settings.NameTemplate, "model");
+    const badBody = unknownFields(settings.BodyNameTemplate, "body");
+    const badFlat = unknownFields(settings.FlatNameTemplate, "flat");
+    const fields = list => list.map(field => "{" + field + "}").join(" ");
+    if (badModel.length) errors.push("Part and assembly names: " + fields(badModel) +
+        (badModel.every(field => flatFields.includes(field.toLowerCase())) ? " can only be used in body and flat-pattern names." : " isn't a field."));
+    const badDrawing = unknownFields(settings.DrawingNameTemplate, "model");
+    if (badDrawing.length && rows.some(row => row.kind === "drawing" && checked.has(row.key)))
+        errors.push("Drawing names: " + fields(badDrawing) + " isn't a field.");
+    if (badBody.length && rows.some(row => row.kind === "body" && checked.has(row.key)))
+        errors.push("Body names: " + fields(badBody) + " isn't a field.");
+    if (badFlat.length && rows.some(row => checked.has(row.key) && hasFlat(row) && formatsOf(row).some(key => input.flatFormats.some(format => format.key === key))))
+        errors.push("Flat-pattern names: " + fields(badFlat) + " isn't a field.");
     const root = exportRoot();
     if (root.error) errors.push(root.error);
     const folder = root.folder ?? "";
-    const formats = enabledFormats();
-    const flatFormat = input.flatFormats.find(format => format.key === settings.FlatFormat);
+    // A flat pattern of `part` in `format`, shown on `row` (the part, or the sheet-metal body it belongs to).
+    const flatOutput = (row, part, flat, format) => ({row, rowKey: part.key, kind: "flat", format: format.key, item: flat.item, flat,
+        label: format.name, folder: joinPath(folder, settings.FolderPerFormat ? format.name : "", flatFolder(part, flat)),
+        name: renderName(settings.FlatNameTemplate, part, flat), extension: format.extension});
     for (const row of rows) {
         if (!checked.has(row.key)) continue;
+        const chosen = formatsOf(row);
+        const formats = input.formats.filter(format => chosen.includes(format.key));
+        const flatFormats = input.flatFormats.filter(format => chosen.includes(format.key));
+        if (row.kind === "drawing") {
+            // Drawing DXF and DWG files have folders of their own, apart from flat patterns.
+            for (const format of input.drawingFormats.filter(candidate => chosen.includes(candidate.key))) {
+                outputs.push({row, rowKey: row.key, kind: "drawing", format: format.key, item: "", label: format.name,
+                    folder: joinPath(folder, settings.FolderPerFormat ? format.folder : ""),
+                    name: renderName(settings.DrawingNameTemplate, row), extension: format.extension});
+            }
+            continue;
+        }
+        if (row.kind === "body") {
+            // A body is exported from its part, in the part formats. A sheet-metal body's flat pattern is left to its
+            // part when the part is checked for the same flat format, so it isn't written twice.
+            for (const format of formats) {
+                outputs.push({row, rowKey: row.parent.key, kind: "body", format: format.key, item: row.item, label: format.name,
+                    folder: joinPath(folder, settings.FolderPerFormat ? format.folder : ""),
+                    name: renderName(settings.BodyNameTemplate, row), extension: format.part});
+            }
+            const flat = row.parent.flats?.find(candidate => candidate.item === row.item);
+            for (const format of flatFormats.filter(candidate => !candidate.combined)) {
+                if (!flat || (checked.has(row.parent.key) && formatsOf(row.parent).includes(format.key))) continue;
+                outputs.push(flatOutput(row, row.parent, flat, format));
+            }
+            continue;
+        }
         for (const format of formats) {
-            outputs.push({row, kind: "model", format: format.key, item: "", label: format.name,
+            outputs.push({row, rowKey: row.key, kind: "model", format: format.key, item: "", label: format.name,
                 folder: joinPath(folder, settings.FolderPerFormat ? format.folder : ""),
                 name: renderName(settings.NameTemplate, row), extension: row.kind === "assembly" ? format.assembly : format.part});
         }
-        if (flatFormat && row.kind === "part") {
-            for (const flat of row.flats ?? []) {
-                outputs.push({row, kind: "flat", format: flatFormat.key, item: flat.item, flat, label: flatFormat.name,
-                    folder: joinPath(folder, settings.FolderPerFormat ? flatFormat.name : "", flatFolder(row, flat)),
-                    name: renderName(settings.FlatNameTemplate, row, flat), extension: flatFormat.extension});
+        if (row.kind === "part") {
+            for (const format of flatFormats) {
+                if (!format.combined) { for (const flat of row.flats ?? []) outputs.push(flatOutput(row, row, flat, format)); continue; }
+                // Every flat pattern in one file: a DXF laid out by the add-in, a DWG by SolidWorks.
+                const all = combinedFlat(row);
+                outputs.push({row, rowKey: row.key, kind: "flats", format: format.base, item: "", flat: all, label: format.name,
+                    folder: joinPath(folder, settings.FolderPerFormat ? format.base.toUpperCase() : "", flatFolder(row, all)),
+                    name: renderName(settings.FlatNameTemplate, row, all), extension: format.extension});
             }
         }
     }
@@ -198,14 +408,16 @@ function plan() {
 // The table
 // ---------------------------------------------------------------------------------------------------------------
 
-const filterKeys = ["all", "assembly", "part", "sheet"];
-const filterLabels = {all: "All", assembly: "Assemblies", part: "Parts", sheet: "Sheet metal"};
-const filterIcons = {all: "all.svg", assembly: "assembly.svg", part: "part.svg", sheet: "sheet-metal.svg"};
+const filterKeys = ["all", "assembly", "part", "body", "sheet", "drawing"];
+const filterLabels = {all: "All", assembly: "Assemblies", part: "Parts", body: "Bodies", sheet: "Sheet metal", drawing: "Drawings"};
+const filterIcons = {all: "all.svg", assembly: "assembly.svg", part: "part.svg", body: "body.svg", sheet: "sheet-metal.svg", drawing: "drawing.svg"};
 
 function matchesFilter(row, key) {
     if (key === "assembly") return row.kind === "assembly";
     if (key === "part") return row.kind === "part";
-    if (key === "sheet") return (row.flats?.length ?? 0) > 0;
+    if (key === "body") return row.kind === "body";
+    if (key === "drawing") return row.kind === "drawing";
+    if (key === "sheet") return row.kind === "body" ? row.sheet : row.kind === "part" && (row.flats?.length ?? 0) > 0;
     return true;
 }
 
@@ -220,7 +432,7 @@ function visibleRows() {
         if (!matchesFilter(row, filter)) return false;
         if (checkedOnly && !checked.has(row.key)) return false;
         if (!words.length) return true;
-        const text = [row.title, row.name, row.configuration, row.path, row.material,
+        const text = [row.title, row.name, row.item, row.configuration, row.path, row.material,
             ...outputsFor(row).map(output => output.name + output.extension)].join(" ").toLowerCase();
         return words.every(word => text.includes(word));
     });
@@ -243,6 +455,8 @@ function tag(text, className = "", iconName = "") {
 }
 
 function kindTag(row) {
+    if (row.kind === "drawing") return tag("Drawing", "", "drawing.svg");
+    if (row.kind === "body") return row.sheet ? tag("Sheet-metal body", "", "sheet-metal.svg") : tag("Body", "", "body.svg");
     if (row.kind === "assembly") return tag(row.top ? "Assembly" : "Sub-assembly", "", "assembly.svg");
     if (row.flats?.length) return tag("Sheet metal", "", "sheet-metal.svg");
     return tag("Part", "", "part.svg");
@@ -283,6 +497,7 @@ function renderRows() {
         box.addEventListener("click", event => event.stopPropagation());
         box.addEventListener("change", () => {
             if (box.checked) checked.add(row.key); else checked.delete(row.key);
+            if (multibody(row)) checkBodies(row, box.checked);
             update();
         });
         select.append(box);
@@ -290,9 +505,17 @@ function renderRows() {
         const name = document.createElement("td");
         const title = document.createElement("span");
         title.className = "item-name";
-        title.textContent = row.name;
+        title.textContent = row.kind === "body" ? row.item : row.name;
         title.title = row.path || row.title;
         name.append(title);
+        if (row.kind === "body" || row.kind === "drawing") {
+            // Bodies sit under their part and drawings under their model, indented, with it named underneath.
+            tr.classList.add(row.kind === "body" ? "body-row" : "drawing-row");
+            const parent = document.createElement("span");
+            parent.className = "parent-name";
+            parent.textContent = row.kind === "body" ? "in " + row.parent.name : "of " + row.modelNames.join(", ");
+            name.append(parent);
+        }
 
         const kind = document.createElement("td");
         kind.append(kindTag(row));
@@ -301,6 +524,21 @@ function renderRows() {
         const quantity = document.createElement("td");
         quantity.className = "numeric";
         quantity.textContent = row.quantity;
+
+        const formatsCell = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "format-button";
+        button.dataset.key = row.key;
+        const chosen = formatsOf(row);
+        button.textContent = formatsText(row);
+        button.classList.toggle("none", button.textContent === "None");
+        button.classList.toggle("custom", rowFormats.has(row.key));
+        button.title = "Formats to export " + (row.kind === "body" ? row.item : row.name) + " in" +
+            (rowFormats.has(row.key) ? " (chosen for this row)" : " (the defaults for " + kindFor(kindOf(row)).name.toLowerCase() + ")");
+        button.setAttribute("aria-haspopup", "dialog");
+        button.addEventListener("click", event => { event.stopPropagation(); openFormatMenu(row, button); });
+        formatsCell.append(button);
 
         const files = document.createElement("td");
         const list = outputsFor(row);
@@ -331,7 +569,7 @@ function renderRows() {
         const result = resultSummary(row);
         if (result) notes.append(result);
 
-        tr.append(select, name, kind, configuration, quantity, files, notes);
+        tr.append(select, name, kind, configuration, quantity, formatsCell, files, notes);
         tr.addEventListener("click", () => focusRow(row.key));
         return tr;
     }));
@@ -348,6 +586,192 @@ function renderRows() {
     const checkedRows = rows.filter(row => checked.has(row.key)).length;
     $("#selection-count").textContent = rows.length ? checkedRows + " of " + rows.length + " checked" : "";
 }
+
+// The Formats checklist for one row, under its Formats button.
+let menuRow = null;
+function openFormatMenu(row, anchor) {
+    menuRow = row;
+    const menu = $("#format-menu");
+    $("#format-menu-title").textContent = (row.kind === "body" ? row.item + " in " + row.parent.name : row.kind === "drawing" ? row.title : row.name) +
+        (row.configurations > 1 ? " [" + row.configuration + "]" : "");
+    renderFormatMenu();
+    menu.hidden = false;
+    // Below the button, kept inside the window.
+    const box = anchor.getBoundingClientRect();
+    const width = menu.offsetWidth || 240, height = menu.offsetHeight || 200;
+    menu.style.left = Math.max(4, Math.min(box.left, window.innerWidth - width - 4)) + "px";
+    menu.style.top = (box.bottom + height + 4 > window.innerHeight ? Math.max(4, box.top - height - 2) : box.bottom + 2) + "px";
+    menu.querySelector("input")?.focus();
+}
+
+function renderFormatMenu() {
+    const row = menuRow;
+    if (!row) return;
+    const chosen = formatsOf(row);
+    const box = (format, extension) => {
+        const label = document.createElement("label");
+        label.className = "check";
+        label.title = extension;
+        const input_ = document.createElement("input");
+        input_.type = "checkbox";
+        input_.dataset.format = format.key;
+        input_.checked = chosen.includes(format.key);
+        input_.addEventListener("change", () => {
+            const keys = new Set(formatsOf(row));
+            if (input_.checked) keys.add(format.key); else keys.delete(format.key);
+            setRowFormats(row, [...keys]);
+            update();
+            renderFormatMenu();
+        });
+        label.append(input_, format.name);
+        return label;
+    };
+    const grid = grouped(row);
+    $("#format-menu").classList.toggle("grouped", grid);
+    $("#format-menu-note").hidden = !grid;
+    if (grid) { renderGroupedMenu(row); return; }
+    const drawing = row.kind === "drawing";
+    $("#format-menu-models").classList.remove("format-grid");
+    $("#format-menu-flats").classList.remove("format-grid");
+    $("#format-menu-models-heading").textContent = drawing ? "Drawing" : "3D";
+    $("#format-menu-models").replaceChildren(...(drawing ? input.drawingFormats.map(format => box(format, format.extension))
+        : input.formats.map(format => box(format, row.kind === "assembly" ? format.assembly : format.part))));
+    const flats = hasFlat(row);
+    $("#format-menu-flats-heading").hidden = !flats;
+    $("#format-menu-flats").hidden = !flats;
+    $("#format-menu-flats").replaceChildren(...(flats ? input.flatFormats.filter(format => !format.combined || canCombine(row))
+        .map(format => box(format, format.combined ? "Every flat pattern of the part in one " + format.extension + ", side by side" : format.extension)) : []));
+    renderMenuButtons(row);
+}
+
+function renderMenuButtons(row) {
+    const members = membersOf(row);
+    $("#format-menu-defaults").disabled = !rowFormats.has(row.key) && !members.some(member => rowFormats.has(member.key));
+    const others = rows.filter(other => other !== row && checked.has(other.key) && family(other) === family(row)).length;
+    const copy = $("#format-menu-copy");
+    copy.disabled = others === 0;
+    copy.textContent = others ? "Copy to " + others + (others === 1 ? " checked row" : " checked rows") : "Copy to checked rows";
+}
+
+// A multibody part's checklist: for each format, "Each body" (one file per body, on its body rows) and "One file"
+// (the whole part: one STEP of the part, or every flat pattern in one DXF or DWG). An assembly's: "Each component"
+// (one file per part and sub-assembly in it, on their rows) and "One file" (the assembly).
+function renderGroupedMenu(row) {
+    const assembly = row.kind === "assembly";
+    const headings = () => ["", assembly ? "Each component" : "Each body", "One file"].map(text => {
+        const cell = document.createElement("span");
+        cell.className = "format-grid-heading";
+        cell.textContent = text;
+        return cell;
+    });
+    const cell = (control, title) => {
+        const span = document.createElement("span");
+        span.className = "format-grid-cell";
+        if (control) { control.title = title; span.append(control); }
+        return span;
+    };
+    const eachBox = key => {
+        const state = eachState(row, key);
+        if (!state) return null;
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.dataset.each = key;
+        box.checked = state.on === state.of;
+        box.indeterminate = state.on > 0 && state.on < state.of;
+        box.addEventListener("change", () => { setEach(row, key, box.checked); update(); renderFormatMenu(); });
+        return box;
+    };
+    const ownBox = key => {
+        if (!formatsFor(row).includes(key)) return null;
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.dataset.format = key;
+        box.checked = formatsOf(row).includes(key);
+        box.addEventListener("change", () => {
+            const keys = new Set(formatsOf(row));
+            if (box.checked) keys.add(key); else keys.delete(key);
+            setRowFormats(row, [...keys]);
+            update();
+            renderFormatMenu();
+        });
+        return box;
+    };
+    const line = (name, each, own, eachTitle, ownTitle) => {
+        const label = document.createElement("span");
+        label.className = "format-grid-name";
+        label.textContent = name;
+        return [label, cell(each, eachTitle), cell(own, ownTitle)];
+    };
+    $("#format-menu-models-heading").textContent = "3D";
+    $("#format-menu-models").replaceChildren(...headings(), ...input.formats.flatMap(format =>
+        assembly ? line(format.name, eachBox(format.key), ownBox(format.key), "A file of each part and sub-assembly in it", "One " + format.assembly + " of the whole assembly")
+            : line(format.name, eachBox(format.key), ownBox(format.key), "A " + format.part + " of each body", "One " + format.part + " of the whole part")));
+    const flats = !assembly && hasFlat(row);
+    $("#format-menu-flats-heading").hidden = !flats;
+    $("#format-menu-flats").hidden = !flats;
+    $("#format-menu-flats").replaceChildren(...(flats ? [...headings(), ...input.flatFormats.filter(format => !format.combined).flatMap(format => {
+        const combined = input.flatFormats.find(candidate => candidate.combined && candidate.base === format.key);
+        return line(format.name, eachBox(format.key), combined ? ownBox(combined.key) : null,
+            "A " + format.extension + " of each sheet-metal body's flat pattern", "Every flat pattern of the part in one " + format.extension);
+    })] : []));
+    $("#format-menu-models").classList.add("format-grid");
+    $("#format-menu-flats").classList.add("format-grid");
+    const members = membersOf(row).filter(member => member.kind === "body" || defaultChecked(member)).length;
+    $("#format-menu-note").textContent = assembly
+        ? "Each component: one file per part and sub-assembly; its " + members + (members === 1 ? " component is" : " components are") +
+          " checked and given the format. One file: the whole assembly."
+        : "Each body: one file per body; its " + members + (members === 1 ? " body is" : " bodies are") +
+          " checked and given the format. One file: the whole part.";
+    renderMenuButtons(row);
+}
+
+// Parts and assemblies, bodies, or drawings.
+function family(row) {
+    return row.kind === "drawing" || row.kind === "body" ? row.kind : "model";
+}
+
+function closeFormatMenu() {
+    if ($("#format-menu").hidden) return;
+    $("#format-menu").hidden = true;
+    const key = menuRow?.key;
+    menuRow = null;
+    [...document.querySelectorAll(".format-button")].find(button => button.dataset.key === key)?.focus();
+}
+
+$("#format-menu-defaults").addEventListener("click", () => {
+    if (!menuRow) return;
+    rowFormats.delete(menuRow.key);
+    for (const member of membersOf(menuRow)) rowFormats.delete(member.key);
+    if (multibody(menuRow)) checkBodies(menuRow, checked.has(menuRow.key));
+    // An assembly's components go back to how they start: checked unless Settings starts them unchecked.
+    if (menuRow.kind === "assembly")
+        for (const member of membersOf(menuRow)) if (defaultChecked(member)) checked.add(member.key); else checked.delete(member.key);
+    update();
+    renderFormatMenu();
+});
+// Every other checked row gets this row's formats, as far as they apply to it (flat patterns only where there are some).
+$("#format-menu-copy").addEventListener("click", () => {
+    if (!menuRow) return;
+    const keys = formatsOf(menuRow);
+    // Models, bodies and drawings mean different things by a format, so each copies only within its family.
+    const targets = rows.filter(other => other !== menuRow && checked.has(other.key) && family(other) === family(menuRow));
+    // From a multibody part, what its bodies are exported in comes along to the other multibody parts' bodies.
+    const each = multibody(menuRow) ? eachKeys(menuRow) : null;
+    for (const other of targets) {
+        setRowFormats(other, keys);
+        if (each && multibody(other))
+            for (const key of [...input.formats, ...input.flatFormats.filter(format => !format.combined)].map(format => format.key))
+                setEach(other, key, each.includes(key));
+    }
+    setHostStatus("Copied " + (keys.length ? keys.map(shortName).join(", ") : "no formats") + " to " + targets.length +
+        (targets.length === 1 ? " checked row." : " checked rows."));
+    update();
+    renderFormatMenu();
+});
+$("#format-menu").addEventListener("click", event => event.stopPropagation());
+$("#format-menu").addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); closeFormatMenu(); } });
+document.addEventListener("click", closeFormatMenu);
+$(".table-scroll").addEventListener("scroll", () => { if (!$("#format-menu").hidden) closeFormatMenu(); });
 
 function emptyText() {
     if (scan.document) return scan.documentTitle + " has nothing to export.";
@@ -402,14 +826,31 @@ function renderDetails() {
     showPreview(row);
     if (!row) return;
 
+    if (row.kind === "drawing") {
+        fact(facts, "File", row.path);
+        fact(facts, "Drawing of", row.modelNames.join(", "));
+        fact(facts, "Description", fieldValues(row).description);
+    } else if (row.kind === "body") {
+        const values = fieldValues(row);
+        fact(facts, "Part", row.parent.title);
+        fact(facts, "Body", row.item);
+        fact(facts, "Configuration", row.configuration);
+        fact(facts, "Quantity", row.bodies > 1 ? row.quantity + " (" + row.bodies + " in each part)" : String(row.quantity));
+        fact(facts, "Material", row.material);
+        fact(facts, "Description", values.description);
+        fact(facts, "Length", values.length);
+        fact(facts, "Sheet metal", row.sheet ? "Yes; its flat pattern is exported with it unless the whole part is checked" : "");
+    } else {
     fact(facts, "File", row.path || "Not saved yet");
     fact(facts, "Configuration", row.configurations > 1 ? row.configuration + " (one of " + row.configurations + ")" : row.configuration);
     fact(facts, "Quantity", String(row.quantity));
     fact(facts, "Material", row.material);
     fact(facts, "Description", property(row.properties, "Description"));
     fact(facts, "Sheet metal", row.flats?.length ? row.flats.length + (row.flats.length === 1 ? " flat pattern" : " flat patterns") : "");
+    fact(facts, "Bodies", row.bodies?.length ? row.bodies.length + " (listed under it)" : "");
+    }
 
-    if (row.flats?.length) {
+    if (row.kind !== "body" && row.flats?.length) {
         $("#details-flats").hidden = false;
         $("#flat-rows").replaceChildren(...row.flats.map(flat => {
             const tr = document.createElement("tr");
@@ -434,7 +875,8 @@ function renderDetails() {
             if (result) {
                 const note = document.createElement("span");
                 note.className = "result " + result.status;
-                note.textContent = {ok: "\u2713 Exported" + (result.file.toLowerCase() !== output.file.toLowerCase() ? " as " + result.file : ""),
+                note.textContent = {ok: "\u2713 Exported" + (result.file.toLowerCase() !== output.file.toLowerCase() ? " as " + result.file : "") +
+                    (result.message ? ". " + result.message : ""),
                     skipped: "Skipped: " + result.message, failed: "\u2717 " + result.message, canceled: "Not exported (stopped)"}[result.status] ?? result.message;
                 li.append(note);
             }
@@ -447,27 +889,39 @@ function renderDetails() {
     }
 }
 
-// The preview saved in the file, asked for once per row.
+// The 3D viewer for bodies (viewer.js), with the Preview settings.
+const viewer = window.BodyViewer.create($("#viewer"), $("#rotate-hint"));
+const viewerKeys = ["DisplayStyle", "Shadows", "Gloss", "Cartoon", "Perspective", "PartColors"];
+const viewerOptions = () => Object.fromEntries(viewerKeys.map(key => [key, settings[key]]));
+
+// What the details pane shows, asked for once per row: a body's own geometry in the 3D viewer, or for a part or
+// assembly the preview saved in its file.
 async function showPreview(row) {
     const image = $("#preview");
     const none = $("#no-preview");
-    const show = url => {
-        image.hidden = !url;
-        none.hidden = Boolean(url);
-        if (url) image.src = url; else image.removeAttribute("src");
+    const show = preview => {
+        const url = preview?.image ?? "";
+        const drawn = row?.kind === "body" && viewer.show(preview, viewerOptions());
+        if (!drawn) viewer.show(null);
+        image.hidden = drawn || !url;
+        if (url && !drawn) image.src = url; else image.removeAttribute("src");
+        none.hidden = drawn || Boolean(url);
         none.textContent = row ? "No preview" : "";
     };
-    if (!row) { show(""); return; }
+    if (!row) { show(null); return; }
     if (previews.has(row.key)) { show(previews.get(row.key)); return; }
-    show("");
+    show(null);
     none.textContent = "Loading preview...";
     if (previewsAsked.has(row.key)) return;
     previewsAsked.add(row.key);
-    const reply = await request("preview", {RowKey: row.key});
+    const reply = row.kind === "body" ? await request("preview", {RowKey: row.parent.key, Item: row.item})
+        : await request("preview", {RowKey: row.key});
     previewsAsked.delete(row.key);
-    const url = reply?.type === "preview" && reply.image ? "data:image/png;base64," + reply.image : "";
-    if (reply?.type === "preview") previews.set(row.key, url);
-    if (focusedKey === row.key) show(previews.get(row.key) ?? "");
+    if (reply?.type === "preview") previews.set(row.key, {
+        image: reply.image ? "data:image/png;base64," + reply.image : "",
+        mesh: reply.mesh ?? [], meshFaces: reply.meshFaces ?? [], meshColors: reply.meshColors ?? [], color: reply.color ?? null
+    });
+    if (focusedKey === row.key) show(previews.get(row.key));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -490,16 +944,17 @@ function updateControls() {
     const status = $("#status");
     status.textContent = scan.document ? planned.errors.join(" ") : "";
     if (!planned.errors.length && scan.document && rows.length && count === 0)
-        $("#status").textContent = checked.size === 0 ? "" : "Choose a 3D format or flat patterns to export.";
-    $("#name-template").classList.toggle("invalid", unknownFields(settings.NameTemplate, false).length > 0);
-    $("#flat-template").classList.toggle("invalid", unknownFields(settings.FlatNameTemplate, true).length > 0);
-    $("#flat-template").disabled = settings.FlatFormat === "none";
+        $("#status").textContent = checked.size === 0 ? "" : "The checked rows have no formats chosen. Choose some in the Formats column.";
+    $("#name-template").classList.toggle("invalid", unknownFields(settings.NameTemplate, "model").length > 0);
+    $("#body-template").classList.toggle("invalid", unknownFields(settings.BodyNameTemplate, "body").length > 0);
+    $("#flat-template").classList.toggle("invalid", unknownFields(settings.FlatNameTemplate, "flat").length > 0);
     const custom = settings.OutputLocation === "custom";
     $("#output-folder").disabled = !custom;
-    $("#browse").disabled = busy || !custom;
+    $("#browse").disabled = busy;
     for (const control of ["#refresh", "#all-configurations", "#open-folder"]) $(control).disabled = busy;
     $("#document-select").disabled = busy || documents.length === 0;
     $("#save").disabled = busy || JSON.stringify(settings) === savedSettings;
+    updateBendControls();
     updatePresetIndicator();
 }
 
@@ -629,8 +1084,39 @@ function handlePush(message) {
 // Documents and scans
 // ---------------------------------------------------------------------------------------------------------------
 
+// Drawings start unchecked. Bodies start checked with their part when they have something to export (to start with,
+// sheet-metal bodies, for their flat patterns).
 function defaultChecked(row) {
+    if (row.kind === "drawing") return false;
+    if (row.kind === "body") return defaultChecked(row.parent) && formatsOf(row).length > 0;
     return !(settings.UncheckToolbox && row.toolbox) && !(settings.UncheckExcluded && row.excluded);
+}
+
+// The scan's rows, each multibody part followed by a row for each of its bodies, and each model by its drawings.
+function expandRows(scanned, drawings) {
+    const list = [];
+    const byKey = new Map((scanned ?? []).map(row => [row.key, row]));
+    const drawingRows = (drawings ?? []).map(drawing => {
+        const models = (drawing.models ?? []).map(key => byKey.get(key)).filter(Boolean);
+        return {key: drawing.key, kind: "drawing", name: drawing.name, title: drawing.title, path: drawing.path, model: models[0],
+            modelNames: [...new Set(models.map(model => model.name))], configuration: "", configurations: 0, quantity: "",
+            properties: {}, problem: "", flats: []};
+    });
+    for (const row of scanned ?? []) {
+        list.push(row);
+        const drawingsOf = drawingRows.filter(drawing => drawing.model === row);
+        if (row.kind !== "part") { list.push(...drawingsOf); continue; }
+        for (const body of row.bodies ?? []) {
+            list.push({
+                key: row.key + "#" + body.item, kind: "body", parent: row, item: body.item, name: row.name, title: body.item,
+                path: row.path, configuration: row.configuration, configurations: row.configurations,
+                bodies: body.bodies || 1, quantity: (body.bodies || 1) * (row.quantity ?? 1), sheet: Boolean(body.sheet),
+                material: body.material || row.material || "", properties: body.properties ?? {}, problem: "", flats: []
+            });
+        }
+        list.push(...drawingsOf);
+    }
+    return list;
 }
 
 // A new scan replaces the rows. Rescanning the same document keeps what was checked.
@@ -640,7 +1126,8 @@ function applyScan(message) {
     scan = {document: message.document ?? "", documentTitle: message.documentTitle ?? "", documentFolder: message.documentFolder ?? "",
         documentKind: message.documentKind ?? ""};
     documents = message.documents ?? documents;
-    rows = message.rows ?? [];
+    rows = expandRows(message.rows, message.drawings);
+    if (!same) rowFormats.clear();
     checked.clear();
     for (const row of rows) {
         const was = previous.get(row.key);
@@ -732,7 +1219,7 @@ async function exportFiles() {
     planned = plan();
     if (planned.errors.length || !planned.outputs.length) { update(); return; }
     const outputs = planned.outputs;
-    const Outputs = outputs.map(output => ({Row: output.row.key, Kind: output.kind, Format: output.format, Item: output.item, File: output.file}));
+    const Outputs = outputs.map(output => ({Row: output.rowKey, Kind: output.kind, Format: output.format, Item: output.item, File: output.file}));
     const progress = $("#progress");
     progress.max = outputs.length;
     progress.value = 0;
@@ -785,36 +1272,71 @@ $("#browse").addEventListener("click", async () => {
 // The Export bar
 // ---------------------------------------------------------------------------------------------------------------
 
-function buildFormatChoices() {
-    $("#format-choices").replaceChildren(...input.formats.map(format => {
+// Settings > Export options: the formats each kind of row starts with, one checkbox per kind and format.
+function buildFormatDefaults() {
+    const formats = [...input.formats.map(format => ({...format, flat: false})), ...input.flatFormats.map(format => ({...format, flat: true}))];
+    const head = document.createElement("th");
+    head.textContent = "Rows";
+    $("#defaults-head").replaceChildren(head, ...formats.map(format => {
+        const th = document.createElement("th");
+        th.textContent = shortName(format.key);
+        th.title = format.combined ? "Every flat pattern of a part in one DXF, side by side (parts with more than one)" : format.name + (format.flat ? " flat pattern" : "");
+        return th;
+    }));
+    $("#defaults-body").replaceChildren(...kinds.map(kind => {
+        const tr = document.createElement("tr");
+        const name = document.createElement("td");
+        name.textContent = kind.name;
+        tr.append(name);
+        for (const format of formats) {
+            const td = document.createElement("td");
+            if (!format.flat || (kind.flats && (!format.combined || kind.key === "sheet"))) {
+                const box = document.createElement("input");
+                box.type = "checkbox";
+                box.dataset.kind = kind.key;
+                box.dataset.format = format.key;
+                box.setAttribute("aria-label", kind.name + ": " + format.name);
+                box.addEventListener("change", () => {
+                    const keys = new Set(splitKeys(settings[kind.setting]));
+                    if (box.checked) keys.add(format.key); else keys.delete(format.key);
+                    settings[kind.setting] = formats.map(candidate => candidate.key).filter(key => keys.has(key)).join(",");
+                    update();
+                });
+                td.append(box);
+            }
+            tr.append(td);
+        }
+        return tr;
+    }));
+    $("#defaults-drawings").replaceChildren(...input.drawingFormats.map(format => {
         const label = document.createElement("label");
         label.className = "check";
         const box = document.createElement("input");
         box.type = "checkbox";
+        box.dataset.kind = "drawing";
         box.dataset.format = format.key;
         box.addEventListener("change", () => {
-            const wanted = new Set(String(settings.Formats ?? "").split(",").filter(Boolean));
-            if (box.checked) wanted.add(format.key); else wanted.delete(format.key);
-            settings.Formats = formatKeys().filter(key => wanted.has(key)).join(",");
+            const keys = new Set(splitKeys(settings.DrawingFormats));
+            if (box.checked) keys.add(format.key); else keys.delete(format.key);
+            settings.DrawingFormats = input.drawingFormats.map(candidate => candidate.key).filter(key => keys.has(key)).join(",");
             update();
         });
         label.append(box, format.name);
-        label.title = format.part === format.assembly ? format.part : format.part + " for parts, " + format.assembly + " for assemblies";
         return label;
     }));
 }
 
-const textSettings = {"#name-template": "NameTemplate", "#flat-template": "FlatNameTemplate", "#output-folder": "OutputFolder", "#subfolder": "Subfolder"};
+const textSettings = {"#name-template": "NameTemplate", "#body-template": "BodyNameTemplate", "#flat-template": "FlatNameTemplate",
+    "#drawing-template": "DrawingNameTemplate", "#output-folder": "OutputFolder", "#subfolder": "Subfolder"};
 for (const [selector, key] of Object.entries(textSettings))
     $(selector).addEventListener("input", () => { settings[key] = $(selector).value; update(); });
-$("#flat-format").addEventListener("change", () => { settings.FlatFormat = $("#flat-format").value; update(); });
 $("#output-location").addEventListener("change", () => { settings.OutputLocation = $("#output-location").value; update(); });
 $("#all-configurations").addEventListener("change", () => {
     settings.AllConfigurations = $("#all-configurations").checked;
     run("refresh", {}, "Scanning...");
 });
 $("#reset").addEventListener("click", () => {
-    for (const key of ["Formats", "FlatFormat", "NameTemplate", "FlatNameTemplate", "OutputLocation", "OutputFolder", "Subfolder"])
+    for (const key of ["NameTemplate", "BodyNameTemplate", "FlatNameTemplate", "DrawingNameTemplate", "OutputLocation", "OutputFolder", "Subfolder"])
         settings[key] = input.defaults[key];
     syncControls();
     update();
@@ -822,9 +1344,9 @@ $("#reset").addEventListener("click", () => {
 
 // Puts every control in step with `settings`.
 function syncControls() {
-    const formats = String(settings.Formats ?? "").split(",");
-    for (const box of $$("#format-choices input")) box.checked = formats.includes(box.dataset.format);
-    $("#flat-format").value = settings.FlatFormat;
+    for (const box of $$("#defaults-body input, #defaults-drawings input"))
+        box.checked = splitKeys(settings[kindFor(box.dataset.kind).setting]).includes(box.dataset.format);
+    $("#find-other-drawings").checked = Boolean(settings.FindOtherDrawings);
     for (const [selector, key] of Object.entries(textSettings)) if ($(selector).value !== (settings[key] ?? "")) $(selector).value = settings[key] ?? "";
     $("#output-location").value = settings.OutputLocation;
     $("#all-configurations").checked = Boolean(settings.AllConfigurations);
@@ -838,6 +1360,14 @@ function syncControls() {
     $("#uncheck-toolbox").checked = Boolean(settings.UncheckToolbox);
     $("#uncheck-excluded").checked = Boolean(settings.UncheckExcluded);
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
+    $("#label-combined").checked = Boolean(settings.LabelCombined);
+    for (const [selector, key, kind] of bendControls) {
+        const control = $(selector);
+        if (kind === "check") control.checked = Boolean(settings[key]);
+        else if (document.activeElement !== control) control.value = String(settings[key] ?? "");
+    }
+    $("#display-style").value = settings.DisplayStyle;
+    for (const [selector, key] of previewChecks) $(selector).checked = Boolean(settings[key]);
     applyTheme(settings.Theme);
     applyFont(settings.Font);
 }
@@ -861,6 +1391,11 @@ for (const radio of $$('input[name="flat-grouping"]'))
     radio.addEventListener("change", () => { if (radio.checked) { settings.FlatGrouping = radio.value; update(); } });
 for (const radio of $$('input[name="conflict"]'))
     radio.addEventListener("change", () => { if (radio.checked) { settings.Conflict = radio.value; update(); } });
+$("#find-other-drawings").addEventListener("change", () => {
+    settings.FindOtherDrawings = $("#find-other-drawings").checked;
+    rescanNeeded = true;
+    update();
+});
 $("#include-subassemblies").addEventListener("change", () => {
     settings.IncludeSubassemblies = $("#include-subassemblies").checked;
     rescanNeeded = true;
@@ -870,11 +1405,35 @@ $("#include-subassemblies").addEventListener("change", () => {
 for (const [selector, key, flag] of [["#uncheck-toolbox", "UncheckToolbox", "toolbox"], ["#uncheck-excluded", "UncheckExcluded", "excluded"]]) {
     $(selector).addEventListener("change", () => {
         settings[key] = $(selector).checked;
-        for (const row of rows) if (row[flag]) { if (defaultChecked(row)) checked.add(row.key); else checked.delete(row.key); }
+        for (const row of rows) if (row.kind !== "body" && row[flag]) { if (defaultChecked(row)) checked.add(row.key); else checked.delete(row.key); }
         update();
     });
 }
 $("#open-folder-after").addEventListener("change", () => { settings.OpenFolder = $("#open-folder-after").checked; update(); });
+$("#label-combined").addEventListener("change", () => { settings.LabelCombined = $("#label-combined").checked; update(); });
+
+// Bend lines in DXF files: their layer and look, and bend notes.
+const bendControls = [
+    ["#bend-styling", "BendStyling", "check"], ["#bend-layer", "BendLayer", "text"], ["#bend-color", "BendColor", "number"],
+    ["#bend-linetype", "BendLinetype", "text"], ["#bend-lineweight", "BendLineweight", "number"], ["#bend-notes", "BendNotes", "check"],
+    ["#bend-note-format", "BendNoteFormat", "text"], ["#bend-note-height", "BendNoteHeight", "number"]
+];
+for (const [selector, key, kind] of bendControls) {
+    const control = $(selector);
+    control.addEventListener(kind === "check" || control.tagName === "SELECT" ? "change" : "input", () => {
+        if (kind === "check") settings[key] = control.checked;
+        else if (kind === "number") { const value = Number(control.value); if (Number.isFinite(value) && control.value !== "") settings[key] = value; }
+        else settings[key] = control.value;
+        update();
+    });
+}
+// The bend-line options need bend lines in the export; each part of them needs its own checkbox.
+function updateBendControls() {
+    const bendLines = (settings.FlatOptions & 4) !== 0;
+    $("#bend-styling").disabled = $("#bend-notes").disabled = !bendLines;
+    for (const selector of ["#bend-layer", "#bend-color", "#bend-linetype", "#bend-lineweight"]) $(selector).disabled = !bendLines || !settings.BendStyling;
+    for (const selector of ["#bend-note-format", "#bend-note-height"]) $(selector).disabled = !bendLines || !settings.BendNotes;
+}
 
 const themes = ["white", "offwhite", "gray", "black"];
 function applyTheme(theme) {
@@ -890,6 +1449,7 @@ for (const choice of $$('input[name="theme"]')) {
         if (!choice.checked) return;
         settings.Theme = choice.value;
         applyTheme(choice.value);
+        viewer.setOptions(viewerOptions());
         update();
     });
 }
@@ -902,6 +1462,12 @@ function applyFont(font) {
     document.documentElement.style.setProperty("--font", `"${name}", "Segoe UI", system-ui, sans-serif`);
 }
 fontChoice.addEventListener("change", () => { settings.Font = fontChoice.value; applyFont(fontChoice.value); update(); });
+// The body viewer's look, as in Auto Cut List.
+const previewChecks = [["#shadows", "Shadows"], ["#gloss", "Gloss"], ["#cartoon", "Cartoon"], ["#perspective", "Perspective"], ["#part-colors", "PartColors"]];
+$("#display-style").addEventListener("change", () => { settings.DisplayStyle = $("#display-style").value; viewer.setOptions(viewerOptions()); update(); });
+for (const [selector, key] of previewChecks) {
+    $(selector).addEventListener("change", () => { settings[key] = $(selector).checked; viewer.setOptions(viewerOptions()); update(); });
+}
 
 $("#open-settings").addEventListener("click", () => {
     if (!input) return;
@@ -914,7 +1480,7 @@ $("#close-settings").addEventListener("click", () => {
     $("#settings-panel").hidden = true;
     $("#main-page").hidden = false;
     $("#open-settings").focus();
-    if (rescanNeeded && scan.documentKind === "assembly") { rescanNeeded = false; run("refresh", {}, "Scanning..."); }
+    if (rescanNeeded && scan.document) { rescanNeeded = false; run("refresh", {}, "Scanning..."); }
     else update();
 });
 for (const tab of $$("[data-settings-tab]")) {
@@ -1091,7 +1657,7 @@ for (const id of ["#preset-store", "#preset-rename"]) $(id).addEventListener("cl
         option.textContent = version.name;
         return option;
     }));
-    buildFormatChoices();
+    buildFormatDefaults();
     presets = (input.presets ?? []).map(validatePreset).filter(Boolean);
     activePreset = input.activePreset ?? "";
     syncControls();

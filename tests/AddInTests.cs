@@ -33,6 +33,17 @@ static class AddInTests
         Test("replies carry the request number and any warnings", RepliesCarryRequest);
         Test("pushes never carry a request number", PushesCarryNothing);
         Test("only Save, Export and presets save settings", SavingActions);
+        Test("DXF: the bend lines are found and put on their own layer, color, line type and weight", RestylesBendLines);
+        Test("DXF: a dashed or center line type is added to the file when it's missing", AddsLinetype);
+        Test("DXF: R12 files get the layer and color but no line weight", OldDxfHasNoLineweight);
+        Test("DXF: bend notes go at their bend lines when the file is in the model's coordinates", PlacesNotes);
+        Test("DXF: a turned, mirrored or millimeter file is lined up with the model", FindsPlacements);
+        Test("DXF: notes are left out when a symmetric pattern could put them on the wrong bends", SkipsAmbiguousNotes);
+        Test("DXF: a file without bend lines is kept as SolidWorks wrote it", NoBendLines);
+        Test("DXF: bend note text drops what SolidWorks didn't report", NoteTexts);
+        Test("DXF: a part's flat patterns are combined side by side, labeled, without overlapping", CombinesFlatPatterns);
+        Test("DXF: combining keeps arcs drawn with a downward extrusion in place", CombinesMirroredArcs);
+        Test("DXF: the layout fills rows and never overlaps", LaysOutRows);
 
         Console.WriteLine();
         Console.WriteLine(passes + " passed, " + failures + " failed.");
@@ -89,8 +100,9 @@ static class AddInTests
     {
         var type = Nested("ExportSettings");
         var raw = Activator.CreateInstance(type, true);
-        Set(raw, "Formats", "stl, step,nonsense,step");
-        Set(raw, "FlatFormat", "pdf");
+        Set(raw, "PartFormats", "stl, step,nonsense,step,dxf");
+        Set(raw, "SheetFormats", "dwg,step");
+        Set(raw, "BodyFormats", "");
         Set(raw, "Conflict", "number");
         Set(raw, "StepAP", 999);
         Set(raw, "DxfVersion", "R2018");
@@ -98,8 +110,10 @@ static class AddInTests
         Set(raw, "Theme", "neon");
         Set(raw, "Font", "Comic; Sans");
         var clean = Invoke(raw, "Clean");
-        Equal("stl,step", Get(clean, "Formats"));
-        Equal("dxf", Get(clean, "FlatFormat"));
+        Equal("step,stl", Get(clean, "PartFormats"));
+        Equal("step,dwg", Get(clean, "SheetFormats"));
+        Equal("", Get(clean, "BodyFormats"));
+        Equal("step", Get(clean, "AssemblyFormats"));
         Equal("number", Get(clean, "Conflict"));
         Equal(214, Get(clean, "StepAP"));
         Equal("R2018", Get(clean, "DxfVersion"));
@@ -153,6 +167,322 @@ static class AddInTests
             True(!(bool)Call("SavesSettings", action), action + " doesn't save");
     }
 
+    // ---------- DXF ----------
+
+    // An outline (a 6 x 4 rectangle) and, in the "with" file, two bend lines across it at x = 2 and x = 4.
+    static readonly double[][] Outline = { new[] { 0.0, 0, 6, 0 }, new[] { 6.0, 0, 6, 4 }, new[] { 6.0, 4, 0, 4 }, new[] { 0.0, 4, 0, 0 } };
+    static readonly double[][] BendLines = { new[] { 2.0, 0, 2, 4 }, new[] { 4.0, 0, 4, 4 } };
+
+    static string DxfFile(bool modern, IEnumerable<double[]> lines, int firstHandle)
+    {
+        var text = new StringBuilder();
+        Action<int, string> pair = (code, value) => text.Append(code.ToString().PadLeft(3)).Append("\r\n").Append(value).Append("\r\n");
+        pair(0, "SECTION"); pair(2, "HEADER");
+        pair(9, "$ACADVER"); pair(1, modern ? "AC1015" : "AC1009");
+        if (modern) { pair(9, "$HANDSEED"); pair(5, "100"); }
+        pair(9, "$INSUNITS"); pair(70, "1");
+        pair(0, "ENDSEC");
+        pair(0, "SECTION"); pair(2, "TABLES");
+        pair(0, "TABLE"); pair(2, "LTYPE"); if (modern) pair(5, "5"); pair(70, "1");
+        pair(0, "LTYPE"); if (modern) { pair(5, "14"); pair(330, "5"); pair(100, "AcDbSymbolTableRecord"); pair(100, "AcDbLinetypeTableRecord"); }
+        pair(2, "CONTINUOUS"); pair(70, "0"); pair(3, "Solid line"); pair(72, "65"); pair(73, "0"); pair(40, "0.0");
+        pair(0, "ENDTAB");
+        pair(0, "TABLE"); pair(2, "LAYER"); if (modern) pair(5, "2"); pair(70, "1");
+        pair(0, "LAYER"); if (modern) { pair(5, "10"); pair(330, "2"); pair(100, "AcDbSymbolTableRecord"); pair(100, "AcDbLayerTableRecord"); }
+        pair(2, "0"); pair(70, "0"); pair(62, "7"); pair(6, "CONTINUOUS"); if (modern) { pair(370, "-3"); pair(390, "F"); }
+        pair(0, "ENDTAB");
+        pair(0, "ENDSEC");
+        pair(0, "SECTION"); pair(2, "ENTITIES");
+        int handle = firstHandle;
+        foreach (var line in lines)
+        {
+            pair(0, "LINE");
+            if (modern) { pair(5, (handle++).ToString("X")); pair(330, "1F"); pair(100, "AcDbEntity"); }
+            pair(8, "0");
+            if (modern) pair(100, "AcDbLine");
+            pair(10, line[0].ToString(CultureInfo.InvariantCulture)); pair(20, line[1].ToString(CultureInfo.InvariantCulture)); pair(30, "0.0");
+            pair(11, line[2].ToString(CultureInfo.InvariantCulture)); pair(21, line[3].ToString(CultureInfo.InvariantCulture)); pair(31, "0.0");
+        }
+        pair(0, "ENDSEC");
+        pair(0, "EOF");
+        return text.ToString();
+    }
+
+    sealed class DxfEntity
+    {
+        public string Type;
+        public List<KeyValuePair<int, string>> Pairs = new List<KeyValuePair<int, string>>();
+        public string Get(int code) { var found = Pairs.FirstOrDefault(pair => pair.Key == code); return found.Value; }
+        public bool Has(int code) { return Pairs.Any(pair => pair.Key == code); }
+    }
+
+    // Every item (entity or table record) in a DXF file, in order.
+    static List<DxfEntity> Items(string path)
+    {
+        var lines = File.ReadAllText(path).Replace("\r\n", "\n").Split('\n');
+        var items = new List<DxfEntity>();
+        DxfEntity item = null;
+        for (int i = 0; i + 1 < lines.Length; i += 2)
+        {
+            int code = Int32.Parse(lines[i].Trim());
+            string value = lines[i + 1].Trim();
+            if (code == 0) { item = new DxfEntity { Type = value }; items.Add(item); }
+            else if (item != null) item.Pairs.Add(new KeyValuePair<int, string>(code, value));
+        }
+        return items;
+    }
+
+    // Runs the add-in's DxfBendLines.Finish on two files made here; returns the output path and its messages.
+    static KeyValuePair<string, List<string>> Finish(bool modern, Action<object> setStyle, IEnumerable<object> bends, double[][] bendLines = null,
+        bool withBendLines = true)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string without = Path.Combine(folder, "without.dxf"), with = Path.Combine(folder, "with.dxf"), output = Path.Combine(folder, "out.dxf");
+        File.WriteAllText(without, DxfFile(modern, Outline, 0x20));
+        File.WriteAllText(with, DxfFile(modern, withBendLines ? Outline.Concat(bendLines ?? BendLines) : Outline, 0x40));
+        var type = addIn.GetType("AutoExport.DxfBendLines", true);
+        var style = Activator.CreateInstance(addIn.GetType("AutoExport.BendStyle", true), true);
+        if (setStyle != null) setStyle(style);
+        var lineType = addIn.GetType("AutoExport.BendLine", true);
+        var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
+        if (bends != null) foreach (var bend in bends) list.Add(bend);
+        var messages = (List<string>)type.GetMethod("Finish", Any).Invoke(null, new object[] { without, with, output, style, bends == null ? null : list });
+        return new KeyValuePair<string, List<string>>(output, messages);
+    }
+
+    static object Bend(double x1, double y1, double x2, double y2, int direction, double angle, double radius, string name)
+    {
+        var bend = Activator.CreateInstance(addIn.GetType("AutoExport.BendLine", true), true);
+        SetField(bend, "X1", x1); SetField(bend, "Y1", y1); SetField(bend, "X2", x2); SetField(bend, "Y2", y2);
+        SetField(bend, "Direction", direction); SetField(bend, "Angle", angle); SetField(bend, "Radius", radius); SetField(bend, "Bend", name);
+        return bend;
+    }
+
+    const double Inch = 0.0254;
+
+    static void RestylesBendLines()
+    {
+        var result = Finish(true, null, null);
+        Equal(0, result.Value.Count);
+        var items = Items(result.Key);
+        var lines = items.Where(item => item.Type == "LINE").ToList();
+        Equal(6, lines.Count);
+        var bends = lines.Where(line => line.Get(8) == "BEND").ToList();
+        Equal(2, bends.Count);
+        foreach (var bend in bends)
+        {
+            Equal("1", bend.Get(62));
+            Equal("25", bend.Get(370));
+            Equal("CONTINUOUS", bend.Get(6));
+        }
+        Equal("2", bends[0].Get(10));
+        True(lines.Where(line => line.Get(8) == "0").All(line => !line.Has(370) && !line.Has(62)), "the outline is left as it was");
+        var layer = items.FirstOrDefault(item => item.Type == "LAYER" && item.Get(2) == "BEND");
+        True(layer != null, "a BEND layer was added");
+        Equal("1", layer.Get(62));
+        Equal("25", layer.Get(370));
+        Equal("F", layer.Get(390));
+        Equal("2", layer.Get(330));
+        Equal("100", layer.Get(5));
+        True(File.ReadAllText(result.Key).Contains("$HANDSEED\r\n  5\r\n101"), "the next handle moved on");
+    }
+
+    static void AddsLinetype()
+    {
+        var result = Finish(true, style => { SetField(style, "Linetype", "CENTER"); SetField(style, "Layer", "Bend lines"); SetField(style, "Lineweight", 50); }, null);
+        var items = Items(result.Key);
+        var center = items.FirstOrDefault(item => item.Type == "LTYPE" && item.Get(2) == "CENTER");
+        True(center != null, "CENTER was added");
+        Equal("4", center.Get(73));
+        // 12 mm dash in an inch file.
+        Equal(12 / 25.4, Double.Parse(center.Get(49), CultureInfo.InvariantCulture), 1e-9);
+        var bend = items.First(item => item.Type == "LINE" && item.Get(8) == "Bend lines");
+        Equal("CENTER", bend.Get(6));
+        Equal("50", bend.Get(370));
+    }
+
+    static void OldDxfHasNoLineweight()
+    {
+        var result = Finish(false, null, null);
+        var bends = Items(result.Key).Where(item => item.Type == "LINE" && item.Get(8) == "BEND").ToList();
+        Equal(2, bends.Count);
+        True(bends.All(bend => !bend.Has(370) && bend.Get(62) == "1"), "color but no line weight");
+        True(result.Value.Any(message => message.Contains("R2000")), "says why there's no line weight");
+        True(Items(result.Key).Any(item => item.Type == "LAYER" && item.Get(2) == "BEND" && !item.Has(370)), "an R12 layer");
+    }
+
+    static void PlacesNotes()
+    {
+        var bends = new[] {
+            Bend(2 * Inch, 0, 2 * Inch, 4 * Inch, 1, 90, 0.03 * Inch, "Bend1"),
+            Bend(4 * Inch, 0, 4 * Inch, 4 * Inch, 2, 45, 0.03 * Inch, "Bend2") };
+        var result = Finish(true, style => SetField(style, "Notes", true), bends);
+        Equal(0, result.Value.Count);
+        var notes = Items(result.Key).Where(item => item.Type == "TEXT").ToList();
+        Equal(2, notes.Count);
+        Equal("UP 90%%d R0.030", notes[0].Get(1));
+        Equal("DOWN 45%%d R0.030", notes[1].Get(1));
+        Equal("BEND_NOTES", notes[0].Get(8));
+        // Beside the line, turned to run along it, 3 mm tall.
+        Equal(90.0, Double.Parse(notes[0].Get(50), CultureInfo.InvariantCulture), 1e-9);
+        Equal(2.0, Double.Parse(notes[0].Get(11), CultureInfo.InvariantCulture), 0.2);
+        Equal(2.0, Double.Parse(notes[0].Get(21), CultureInfo.InvariantCulture), 1e-9);
+        Equal(3 / 25.4, Double.Parse(notes[0].Get(40), CultureInfo.InvariantCulture), 1e-9);
+        Equal("1F", notes[0].Get(330));
+        True(Items(result.Key).Any(item => item.Type == "LAYER" && item.Get(2) == "BEND_NOTES"), "a notes layer");
+    }
+
+    static void FindsPlacements()
+    {
+        var find = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("FindPlacements", Any);
+        // Three bend lines of different lengths, in meters.
+        var model = new List<double[]> { new[] { 0.0, 0.01, 0.05, 0.01 }, new[] { 0.0, 0.03, 0.08, 0.03 }, new[] { 0.01, 0.06, 0.04, 0.06 } };
+        // The file: millimeters, turned 90 degrees, mirrored and moved, with the longest line split in two by a cut.
+        Func<double, double, double[]> map = (x, y) => new[] { -y * 1000 + 100, -x * 1000 + 50 };
+        var file = new List<double[]>();
+        foreach (var line in model)
+        {
+            var a = map(line[0], line[1]); var b = map(line[2], line[3]);
+            if (line[2] == 0.08)
+            {
+                var middle = map(0.03, 0.03); var after = map(0.035, 0.03);
+                file.Add(new[] { a[0], a[1], middle[0], middle[1] });
+                file.Add(new[] { after[0], after[1], b[0], b[1] });
+            }
+            else file.Add(new[] { a[0], a[1], b[0], b[1] });
+        }
+        var found = (System.Collections.IList)find.Invoke(null, new object[] { model, file, new[] { 39.37007874015748, 1000.0 } });
+        Equal(1, found.Count);
+        var placement = found[0];
+        Equal(1000.0, (double)placement.GetType().GetField("Scale").GetValue(placement));
+        var point = (double[])placement.GetType().GetMethod("Map").Invoke(placement, new object[] { 0.02, 0.06 });
+        Equal(map(0.02, 0.06)[0], point[0], 1e-6);
+        Equal(map(0.02, 0.06)[1], point[1], 1e-6);
+        // Lines that don't match anything give nothing.
+        var none = (System.Collections.IList)find.Invoke(null, new object[] { model, new List<double[]> { new[] { 0.0, 0, 1, 1 } }, new[] { 1000.0 } });
+        Equal(0, none.Count);
+    }
+
+    static void SkipsAmbiguousNotes()
+    {
+        // Two equal, parallel bends that differ, in a file turned 90 degrees from the model: either bend could be either line.
+        var bends = new[] {
+            Bend(0, 2 * Inch, 4 * Inch, 2 * Inch, 1, 90, 0.03 * Inch, "Bend1"),
+            Bend(0, 4 * Inch, 4 * Inch, 4 * Inch, 2, 90, 0.03 * Inch, "Bend2") };
+        var result = Finish(true, style => SetField(style, "Notes", true), bends);
+        Equal(0, Items(result.Key).Count(item => item.Type == "TEXT"));
+        True(result.Value.Any(message => message.Contains("symmetric")), "says why: " + String.Join(" ", result.Value));
+        // The bend lines are still restyled.
+        Equal(2, Items(result.Key).Count(item => item.Type == "LINE" && item.Get(8) == "BEND"));
+    }
+
+    static void NoBendLines()
+    {
+        var result = Finish(true, null, null, null, false);
+        True(result.Value.Any(message => message.Contains("no bend lines")), "says so");
+        Equal(4, Items(result.Key).Count(item => item.Type == "LINE" && item.Get(8) == "0"));
+    }
+
+    static void NoteTexts()
+    {
+        var text = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("NoteText", Any);
+        string format = "{direction} {angle}\u00B0 R{radius}";
+        Equal("UP 90\u00B0 R0.030", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 1, 90, 0.03 * Inch, ""), true }));
+        Equal("DOWN 120.5\u00B0 R1.50", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 2, 120.5, 0.0015, ""), false }));
+        Equal("UP", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 1, Double.NaN, Double.NaN, ""), true }));
+        Equal("90\u00B0 R0.030", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 0, 90, 0.03 * Inch, ""), true }));
+    }
+
+    // A flat pattern file: a rectangle (w x h, its corner at x, y), on `layer`, with an extra layer in the table.
+    static string FlatFile(double x, double y, double w, double h, string layer, int firstHandle, string arc = null)
+    {
+        var lines = new[] { new[] { x, y, x + w, y }, new[] { x + w, y, x + w, y + h }, new[] { x + w, y + h, x, y + h }, new[] { x, y + h, x, y } };
+        string text = DxfFile(true, lines, firstHandle).Replace("  8\r\n0\r\n100\r\nAcDbLine", "  8\r\n" + layer + "\r\n100\r\nAcDbLine");
+        if (layer != "0")
+            text = text.Replace("  0\r\nENDTAB\r\n  0\r\nENDSEC", "  0\r\nLAYER\r\n  5\r\n11\r\n330\r\n2\r\n100\r\nAcDbSymbolTableRecord\r\n100\r\nAcDbLayerTableRecord\r\n  2\r\n" +
+                layer + "\r\n 70\r\n0\r\n 62\r\n3\r\n  6\r\nCONTINUOUS\r\n  0\r\nENDTAB\r\n  0\r\nENDSEC");
+        if (arc != null) text = text.Replace("  0\r\nENDSEC\r\n  0\r\nEOF", arc + "  0\r\nENDSEC\r\n  0\r\nEOF");
+        return text;
+    }
+
+    static double[] BoxOf(IEnumerable<DxfEntity> lines)
+    {
+        var list = lines.ToList();
+        Func<DxfEntity, int, double> value = (line, code) => Double.Parse(line.Get(code), CultureInfo.InvariantCulture);
+        return new[] { list.Min(line => Math.Min(value(line, 10), value(line, 11))), list.Min(line => Math.Min(value(line, 20), value(line, 21))),
+            list.Max(line => Math.Max(value(line, 10), value(line, 11))), list.Max(line => Math.Max(value(line, 20), value(line, 21))) };
+    }
+
+    static List<DxfEntity> CombineFiles(string[] files, string[] labels)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var paths = new List<string>();
+        for (int i = 0; i < files.Length; i++) { string path = Path.Combine(folder, i + ".dxf"); File.WriteAllText(path, files[i]); paths.Add(path); }
+        string output = Path.Combine(folder, "all.dxf");
+        addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Combine", Any).Invoke(null, new object[] { paths, labels.ToList(), output });
+        return Items(output);
+    }
+
+    static void CombinesFlatPatterns()
+    {
+        // Three patterns SolidWorks wrote in the same place, the second with its own ETCH layer.
+        var items = CombineFiles(new[] { FlatFile(0, 0, 6, 4, "0", 0x20), FlatFile(0, 0, 3, 8, "ETCH", 0x20), FlatFile(-1, -1, 5, 2, "0", 0x20) },
+            new[] { "SIDE  QTY 2", "TOP  QTY 1", "" });
+        var lines = items.Where(item => item.Type == "LINE").ToList();
+        Equal(12, lines.Count);
+        var boxes = new[] { BoxOf(lines.Take(4)), BoxOf(lines.Skip(4).Take(4)), BoxOf(lines.Skip(8)) };
+        // Sizes are kept, and no two patterns touch.
+        Equal(6.0, boxes[0][2] - boxes[0][0], 1e-9); Equal(8.0, boxes[1][3] - boxes[1][1], 1e-9); Equal(5.0, boxes[2][2] - boxes[2][0], 1e-9);
+        for (int a = 0; a < 3; a++)
+            for (int b = a + 1; b < 3; b++)
+                True(boxes[a][2] < boxes[b][0] || boxes[b][2] < boxes[a][0] || boxes[a][3] < boxes[b][1] || boxes[b][3] < boxes[a][1],
+                    "patterns " + a + " and " + b + " overlap");
+        // Every handle is different, and copied entities belong to model space.
+        var handles = items.Where(item => item.Has(5)).Select(item => item.Get(5)).ToList();
+        Equal(handles.Count, handles.Distinct().Count());
+        True(lines.All(line => line.Get(330) == "1F"), "owned by model space");
+        True(lines.Skip(4).Take(4).All(line => line.Get(8) == "ETCH"), "the second pattern keeps its layer");
+        True(items.Any(item => item.Type == "LAYER" && item.Get(2) == "ETCH"), "its layer was added");
+        var labels = items.Where(item => item.Type == "TEXT").ToList();
+        Equal(2, labels.Count);
+        Equal("SIDE  QTY 2", labels[0].Get(1));
+        Equal("LABELS", labels[0].Get(8));
+        // Centered under its pattern.
+        Equal((boxes[0][0] + boxes[0][2]) / 2, Double.Parse(labels[0].Get(11), CultureInfo.InvariantCulture), 1e-9);
+        True(Double.Parse(labels[0].Get(21), CultureInfo.InvariantCulture) < boxes[0][1], "below it");
+    }
+
+    static void CombinesMirroredArcs()
+    {
+        // An arc centered at world (2, 2), written with a downward extrusion, so its own x is -2.
+        string arc = "  0\r\nARC\r\n  5\r\n90\r\n330\r\n1F\r\n100\r\nAcDbEntity\r\n  8\r\n0\r\n100\r\nAcDbCircle\r\n 10\r\n-2.0\r\n 20\r\n2.0\r\n 30\r\n0.0\r\n 40\r\n1.0\r\n210\r\n0.0\r\n220\r\n0.0\r\n230\r\n-1.0\r\n100\r\nAcDbArc\r\n 50\r\n0.0\r\n 51\r\n90.0\r\n";
+        var items = CombineFiles(new[] { FlatFile(0, 0, 6, 4, "0", 0x20), FlatFile(0, 0, 4, 4, "0", 0x20, arc) }, new[] { "", "" });
+        var lines = items.Where(item => item.Type == "LINE").Skip(4).ToList();
+        var box = BoxOf(lines);
+        var moved = items.Single(item => item.Type == "ARC");
+        // Still at the square's center, (2, 2) from its corner, in world terms.
+        Equal(box[0] + 2, -Double.Parse(moved.Get(10), CultureInfo.InvariantCulture), 1e-9);
+        Equal(box[1] + 2, Double.Parse(moved.Get(20), CultureInfo.InvariantCulture), 1e-9);
+        Equal(0, items.Count(item => item.Type == "TEXT"));
+    }
+
+    static void LaysOutRows()
+    {
+        var layout = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Layout", Any);
+        var boxes = Enumerable.Range(0, 9).Select(i => new[] { 0.0, 0, 10, 10 }).ToList();
+        var offsets = (List<double[]>)layout.Invoke(null, new object[] { boxes, 1.0, 2.0 });
+        // Nine equal squares with labels come out four to a row (43 wide, 39 tall: about square), rows 13 apart
+        // (10 + label 2 + gap 1), columns 11 apart.
+        var xs = offsets.Select(offset => offset[0]).Distinct().OrderBy(x => x).ToList();
+        var ys = offsets.Select(offset => offset[1]).Distinct().OrderByDescending(y => y).ToList();
+        Equal(4, xs.Count);
+        Equal(3, ys.Count);
+        Equal(11.0, xs[1] - xs[0], 1e-9);
+        Equal(13.0, ys[0] - ys[1], 1e-9);
+    }
+
     // ---------- Helpers ----------
 
     static void Test(string name, Action body)
@@ -175,6 +505,11 @@ static class AddInTests
     {
         if (!Equals(expected, actual))
             throw new Exception("expected " + (expected ?? "null") + ", got " + (actual ?? "null"));
+    }
+
+    static void Equal(double expected, double actual, double tolerance)
+    {
+        if (Math.Abs(expected - actual) > tolerance) throw new Exception("expected " + expected + ", got " + actual);
     }
 
     static void Throws(Action action, string what)

@@ -16,6 +16,6 @@ often require an attribution line, which belongs here and, if the license asks f
 
 Original artwork made for this project:
 
-- `icons/window/part.svg` and `icons/window/assembly.svg` (Parts and Assemblies filters and types).
+- `icons/window/part.svg`, `icons/window/assembly.svg`, `icons/window/body.svg` and `icons/window/drawing.svg` (the Parts, Assemblies, Bodies and Drawings filters and types).
 - The program icon, `icons/app/auto-export.svg`, rendered to `icons/app/auto-export.png`, and from that to
   `icons/app/icon.ico` and `icons/addin/*.png` by `scripts/Generate-Icons.ps1`.

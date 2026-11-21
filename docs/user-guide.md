@@ -8,6 +8,8 @@ part, and DXF or DWG flat patterns for every piece of sheet metal.
 - [Open the window](#open-the-window)
 - [The window](#the-window)
 - [What a scan finds](#what-a-scan-finds)
+- [Bodies](#bodies)
+- [Drawings](#drawings)
 - [Choosing what to export](#choosing-what-to-export)
 - [File names](#file-names)
 - [Folders](#folders)
@@ -28,12 +30,14 @@ at the top switches between every part and assembly open in SolidWorks.
 
 - **Toolbar:** the document being exported, **Refresh** (scan it again), **Every configuration** (parts only), **Open
   folder** and **Settings**.
-- **Filters:** All, Assemblies, Parts and Sheet metal, with **Checked only** and a search box.
-- **Table:** one row per part or assembly and configuration: its type, configuration, quantity, the files it will
-  write, and notes (Toolbox, Not in BOM, Virtual, problems and, after an export, how it went).
-- **Details:** the preview saved in the file, its path, material and Description, its flat patterns and the full path
-  of every file it will write.
-- **Export bar:** the formats, flat patterns, file names and folder.
+- **Filters:** All, Assemblies, Parts, Bodies, Sheet metal and Drawings, with **Checked only** and a search box.
+- **Table:** one row per part or assembly and configuration, with each multibody part's bodies indented under it: its
+  type, configuration, quantity, the formats it's exported in, the files it will write, and notes (Toolbox, Not in BOM, Virtual, problems and,
+  after an export, how it went).
+- **Details:** a preview, then the row's path, material and Description, its flat patterns and the full path of every
+  file it will write. A body is shown on its own in 3D (drag to rotate, scroll to zoom, right-drag to pan,
+  double-click to reset); a part or assembly shows the preview saved in its file.
+- **Export bar:** the file names and the folder, for the whole export.
 
 ## What a scan finds
 
@@ -53,36 +57,110 @@ uses, with the total quantity across every level. The same part in two configura
 is one flat pattern, with the thickness, bounding box and material SolidWorks records for it, and the Description that
 Auto Cut List writes. A part whose cut list SolidWorks has never filled in is updated first.
 
+## Bodies
+
+A part with more than one solid body (a weldment, a multibody sheet-metal part or any other multibody part) lists its
+bodies under it:
+
+- With a cut list, there's one body row per cut-list item, with how many identical bodies it holds, times the part's
+  quantity. Its cut-list properties are available for the file name: the Description Auto Cut List writes, a weldment
+  member's Length, Sheet Metal Thickness and so on.
+- With no cut list, there's one row per solid body, by name.
+
+A multibody part's checklist has two columns for every format, 3D and flat patterns alike:
+
+- **Each body:** one file per body. Checking it gives every body that can have the format that format, and checks those
+  body rows; unchecking it takes the format off them again, and unchecks any body left with nothing to export. For
+  DXF and DWG that's each sheet-metal body's flat pattern.
+- **One file:** the whole part in one file: one STEP (or other 3D file) of the part, or every flat pattern in one DXF or
+  DWG.
+
+So STEP under Each body writes a STEP of every body, and STEP under One file writes one STEP of the part; tick both
+for both. A body can still be changed on its own in its own checklist (its part's box then shows as partly checked),
+and **Use defaults** on the part puts its bodies back too. Checking or unchecking the part's row does the same to its
+bodies that have something to export.
+
+To start with, a multibody part has One file STEP, and its sheet-metal bodies have DXF (one flat pattern each), as set
+in Settings for sheet-metal parts and bodies.
+
+Auto Export writes a body on its own by copying it into a new, unsaved part made from SolidWorks' default part
+template, exporting that and closing it. The file has the body's shape in the part's coordinates, without the part's
+features, colors or material (eDrawings is `.eprt`).
+
+## Drawings
+
+The scan also finds the drawings of what it lists (the assembly or part itself, its sub-assemblies and parts) and
+lists each under its model, with "of" and the model's name. They're in the **Drawings** tab too.
+
+- SolidWorks doesn't record which drawings show a model, so Auto Export looks beside each model for the drawing with
+  its name (`Bracket.SLDDRW` for `Bracket.SLDPRT`), as SolidWorks names drawings, and lists it when the drawing really
+  references that model.
+- Drawings named differently are found too with **Find drawings with other names** in Settings. That checks every
+  drawing in each model's folder, which takes longer in folders with many drawings.
+- Drawings start unchecked. Check them (in the Drawings tab, the checkbox in the heading checks them all) to export them.
+- Their formats are PDF (every sheet), DXF, DWG and eDrawings (`.edrw`), PDF to start with. Their defaults are set
+  under **Formats rows start with** in Settings, and Copy to checked rows copies only between drawings.
+- Drawing DXF and DWG files go in **Drawing DXF** and **Drawing DWG** folders, apart from flat patterns, and follow
+  SolidWorks' own option for drawings with several sheets (Tools > Options > System Options > Export).
+- Drawings have their own file-name template. `{name}` is the drawing's name; `{config}`, `{qty}`, `{material}`,
+  `{description}` and `{prop:...}` come from the model it's listed under.
+- To export, each drawing is opened read-only (if it isn't open already), saved and closed again.
+
 ## Choosing what to export
 
 Check the rows to export. The checkbox in the table heading checks or unchecks every row shown, so you can filter to
 **Sheet metal** and check just those, for example.
 
-In the **Export** bar:
+Each row has its own formats, in its **Formats** column. Click it for a checklist:
 
-- **3D formats:** any of STEP, IGES, Parasolid (x_t, x_b), ACIS, STL, 3MF, AMF, VRML, 3D XML and eDrawings. Each checked
-  row is written in each checked format. Assemblies are written as one file (eDrawings as `.easm`).
-- **Flat patterns:** Off, DXF or DWG. Each sheet-metal part writes one file per flat pattern, at 1:1, straight from the
-  part; no drawing is made. What goes in the file (bend lines, forming tools and so on) and the DXF/DWG version are in
-  Settings.
+- **3D:** STEP, IGES, Parasolid (x_t, x_b), ACIS, STL, 3MF, AMF, VRML, 3D XML and eDrawings. Assemblies are written as
+  one file (eDrawings as `.easm`).
+- **Flat pattern:** DXF and DWG, offered only for sheet metal. A sheet-metal part writes one file per flat pattern, at
+  1:1, straight from the part; no drawing is made. What goes in the file (bend lines, forming tools and so on) and the
+  DXF/DWG version are in Settings.
+- **One file (DXF):** for a part with more than one flat pattern (multibody sheet metal), every flat pattern in a single
+  DXF. Each is exported and finished on its own (bend-line layer and notes included), then they're laid out left to
+  right in rows, top-aligned, with a gap of a tenth of the largest one between them, so nothing overlaps. Each is
+  labeled underneath with its Description (or cut-list item name) and quantity, unless you turn labels off in Settings.
+  The file is named with the flat-pattern template, where `{item}` is blank, `{qty}` is the total number of pieces, and
+  `{thickness}` or `{material}` say "Mixed" when the flat patterns differ. Tick Each body as well to get both the
+  single files and the combined one.
+- **One file (DWG):** every flat pattern in a single DWG. Auto Export can't edit DWG files, so SolidWorks lays the flat
+  patterns out itself (its own "single file" export for multibody sheet metal), without the labels, bend-line styling
+  or notes.
+
+Rows start with their kind's formats, set in **Settings > Export options > Formats rows start with**: STEP for
+assemblies and parts, and STEP plus DXF for sheet-metal parts and bodies, until you change them. Changing those
+defaults changes every row you haven't changed yourself. A row you've changed has a blue outline on its Formats
+button; **Use defaults** in its checklist puts it back.
+
+A multibody part's checklist has **Each body** and **One file** columns; see [Bodies](#bodies).
+
+To give many rows the same formats, check them, open the Formats checklist of one of them, set it up, and click **Copy
+to checked rows**. Each row gets the formats that apply to it (flat patterns only where there's sheet metal). It copies between rows of
+the same family: parts and assemblies, bodies, or drawings. From a multibody part, its Each body choices go to the other
+multibody parts too.
+
+A row's own formats last while the window is open, and through Refresh; the defaults are saved with your settings and
+in presets.
 
 The **Export** button says how many files it will write.
 
 ## File names
 
-There are two templates: one for 3D files and one for flat patterns. The extension is added for you.
+There are four templates: parts and assemblies, bodies, drawings, and flat patterns. The extension is added for you.
 
 | Field | Inserts |
 |---|---|
 | `{name}` | The file name, without its extension |
 | `{config}` | The configuration |
-| `{qty}` | How many the assembly uses; for a flat pattern, times the bodies in its cut-list item |
+| `{qty}` | How many the assembly uses; for a body or flat pattern, times the bodies in its cut-list item |
 | `{material}` | The material |
-| `{description}` | The Description property; for a flat pattern, its cut-list item's |
-| `{prop:Name}` | Any custom property, such as `{prop:Part Number}` |
-| `{item}` | Flat patterns: the cut-list item's name, blank when the part has only one flat pattern |
-| `{thickness}` | Flat patterns: Sheet Metal Thickness |
-| `{length}` `{width}` | Flat patterns: the bounding box |
+| `{description}` | The Description property; for a body or flat pattern, its cut-list item's |
+| `{prop:Name}` | Any custom property, such as `{prop:Part Number}`; for a body, its cut-list properties first |
+| `{item}` | Bodies and flat patterns: the cut-list item's (or body's) name; for flat patterns, blank when the part has only one |
+| `{thickness}` | Bodies and flat patterns: Sheet Metal Thickness (or Thickness) |
+| `{length}` `{width}` | Bodies: the cut list's Length (a weldment member's cut length) or bounding box; flat patterns: the bounding box |
 
 - A field with nothing to insert is left out with the spaces, hyphens, underscores or dots typed before it. The default
   flat-pattern name, `{name}_{item}`, is `Bracket` for a part with one flat pattern and `Panel_Cut-List-Item2` for a
@@ -96,7 +174,8 @@ Every row shows its file names, so you can check them before exporting.
 
 ## Folders
 
-**Save to** is either the scanned document's folder or a folder you choose (type it or click **Browse**). **Subfolder**
+**Save to** is either the scanned document's folder or a folder you choose: click **Browse** (Windows' folder picker,
+with the address bar and Quick access) or type the path. **Subfolder**
 (default `Exports`) is added under it; leave it empty to write straight into the folder. Use `\` for more levels, such as
 `Job 12\Laser`.
 
@@ -127,27 +206,43 @@ Click the gear button. Changes apply straight away; **Save settings** keeps them
 
 **Export options**
 
+- **Formats rows start with:** a checkbox per kind of row (assemblies, parts, sheet-metal parts, bodies) and format.
 - **STEP protocol:** AP203, AP214 (default) or AP242.
 - **Flat patterns:** the DXF/DWG version (R2000 by default; older cutting software may need R12), and what to include
   besides the outline and holes: bend lines (on by default), forming tools, library features, sketches, hidden edges,
   and merging coplanar faces.
+- **One file for all of a part's flat patterns:** whether each is labeled with its Description (or cut-list item) and
+  quantity.
+- **Bend lines in DXF files:** bend lines go on their own layer (BEND by default) with the color, line type (continuous,
+  dashed, center, phantom or hidden) and line weight you choose (0.25 mm red to start with). Turn on **Add a bend note at
+  each bend line** for notes such as `UP 90° R0.030`; the note's wording comes from a template with `{direction}`,
+  `{angle}` and `{radius}`, and its height is set in millimeters. Notes go on a layer of their own (BEND_NOTES).
+  - SolidWorks itself only writes bend notes in drawings, so Auto Export adds them: it exports each flat pattern twice,
+    with and without bend lines, to find them, then reads each bend's direction, angle and radius from the flat
+    pattern and writes the note beside its line.
+  - A note is only written when the model's bend lines line up with the file's. If they don't, or a symmetric flat
+    pattern could put two different notes on the wrong bends, the file is written without notes and its result says
+    why.
+  - These apply to DXF files; DWG files are written as SolidWorks makes them. Line weights need DXF R2000 or later.
 - **Folders:** a folder per format, and how to sort flat patterns.
 - **When a file is already there:** replace it (default), skip it, or keep both.
-- **Scanning assemblies:** list sub-assemblies, and whether Toolbox parts and BOM-excluded components start unchecked.
+- **Scanning:** list sub-assemblies, whether Toolbox parts and BOM-excluded components start unchecked, and whether to
+  find drawings with other names (slower).
 - **After exporting:** open the export folder.
 
 Auto Export sets SolidWorks' STEP protocol and DXF version only while it exports, then puts back your own. Everything
 else (STL resolution and units, IGES surfaces, Parasolid version and so on) comes from SolidWorks' **Tools > Options >
 System Options > Export**.
 
-**Appearance:** the same four themes and fonts as Auto Cut List. The first time Auto Export opens, it uses Auto Cut
-List's theme and font.
+**Appearance:** the same four themes and fonts as Auto Cut List, and the same body preview options: wireframe, shaded
+or shaded with edges, shadows, glossy lighting, cartoon, perspective, and the part's SolidWorks colors. The first time
+Auto Export opens, it uses Auto Cut List's theme, font and preview settings.
 
 **Field reference:** the fields above.
 
 ## Presets
 
-A preset keeps the formats, file names, folder and export options under a name, such as "Laser shop" or "Customer
+A preset keeps the default formats, file names, folder and export options under a name, such as "Laser shop" or "Customer
 STEP". The Export bar shows the preset in use, and "(changed)" once you change something.
 
 - **Save current settings as preset**, **Load**, **Rename** and **Delete** work on the list.
@@ -155,9 +250,18 @@ STEP". The Export bar shows the preset in use, and "(changed)" once you change s
 
 ## Troubleshooting
 
-**A flat pattern of a multibody part fails, or comes out as the wrong body.** Auto Export selects the cut-list item's
-first body before exporting so SolidWorks flattens that one. Check that the part's cut list is up to date (right-click
-**Cut list > Update**), then Refresh and try again.
+**A body won't export.** Exporting a body on its own needs a default part template: set one in SolidWorks under
+**Tools > Options > System Options > Default Templates**.
+
+**A flat pattern of a multibody part fails.** In a part with several sheet-metal bodies, Auto Export finds each cut-list
+item's own flat-pattern feature (through its fixed face) and selects it before exporting, as SolidWorks requires. If it
+can't find one, that file isn't exported and the row's note says which cut-list item it is. Check that each
+sheet-metal body has its own flat pattern and that the cut list is up to date (right-click **Cut list > Update**), then
+click Refresh.
+
+**A DXF has no bend notes.** The file's result in the details says why: no bend lines were exported (turn on Bend lines
+in Settings), SolidWorks didn't report the bends, or the flat pattern is symmetric enough that a note could land on the
+wrong bend.
 
 **A file failed.** The details list the reason for each file. Files open in another program can't be replaced; close
 them or choose **Keep both**.

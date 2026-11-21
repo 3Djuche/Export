@@ -250,7 +250,7 @@ fieldset table { width: 100%; }
 .settings-layout nav button { text-align: left; border-color: transparent; background: none; }
 .settings-layout nav button[aria-pressed=true] { background: var(--selected); border-color: var(--selected-edge); }
 .settings-content { overflow: auto; padding: 8px 12px; }
-.settings-group { max-width: 640px; display: grid; gap: 10px; }
+.settings-group { max-width: 720px; display: grid; gap: 10px; }
 fieldset { margin: 0; padding: 8px 10px 10px; border: 1px solid var(--border); border-radius: 3px; background: var(--pane); display: grid; gap: 6px; justify-items: start; }
 /* Section titles sit in their own box on the fieldset's border, so they stand out from the content. */
 legend {
@@ -305,16 +305,18 @@ button.icon-button img { width: 18px; height: 18px; display: block; }
 #shape-filters { flex-wrap: wrap; row-gap: 4px; }
 
 /* ---- Auto Export ---- */
-.col-name { width: 22%; }
-.table-pane .col-category { width: 112px; }
-.col-config { width: 15%; }
+.col-name { width: 19%; }
+.table-pane .col-category { width: 124px; }
+.col-config { width: 10%; }
 .col-files { width: auto; }
-.col-notes { width: 120px; }
+.col-notes { width: 92px; }
 #rows tr { cursor: default; }
 #rows tr:hover td { background: var(--hover); }
 #rows tr.focused td { background: var(--selected); }
 #rows tr.focused td:first-child { box-shadow: inset 3px 0 var(--selected-edge); }
 #rows tr.unchecked td:not(:first-child) { color: var(--muted); }
+#rows tr.body-row td:nth-child(2), #rows tr.drawing-row td:nth-child(2) { padding-left: 22px; }
+.parent-name { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-files { display: block; font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-files.more { font-family: inherit; color: var(--muted); }
 .tag.toolbox, .tag.excluded, .tag.virtual { margin: 0 2px 2px 0; }
@@ -325,6 +327,7 @@ button.icon-button img { width: 18px; height: 18px; display: block; }
 
 .details h3 { font-size: 12px; font-weight: 600; margin: 4px 0; }
 .preview-box img { max-width: 100%; max-height: 100%; display: block; }
+#rotate-hint { margin-top: -4px; }
 .file-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
 .file-list li { font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
 .file-list li .result { font-family: var(--font); }
@@ -349,3 +352,43 @@ progress#progress { width: 100%; height: 8px; margin-top: 4px; accent-color: var
     .col-notes { width: 90px; }
     .field-line { flex-wrap: wrap; }
 }
+
+/* Formats: a button per row, opening a checklist. */
+.col-formats { width: 118px; }
+.format-button {
+    width: 100%; height: auto; min-height: 22px; padding: 1px 6px; text-align: left; white-space: normal;
+    font-size: 11px; line-height: 1.35; overflow-wrap: anywhere;
+}
+.format-button::after { content: " \25BE"; color: var(--muted); }
+.format-button.custom { border-color: var(--selected-edge); }
+.format-button.none { color: var(--muted); font-style: italic; }
+.format-menu {
+    position: fixed; z-index: 20; min-width: 230px; max-width: 320px; padding: 8px; display: grid; gap: 6px;
+    background: var(--pane); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 16px rgba(0, 0, 0, .22);
+}
+.format-menu-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.format-menu-heading { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.format-menu-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 10px; }
+.format-menu-group label.check { white-space: normal; }
+.format-menu-note { margin: 0; font-size: 11px; }
+.format-menu-buttons { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--chrome-edge); }
+
+.defaults-scroll { width: 100%; }
+table.grid.format-defaults { table-layout: auto; }
+.format-defaults th, .format-defaults td { padding: 2px 4px; }
+.format-defaults th, .format-defaults td { text-align: center; white-space: nowrap; }
+.format-defaults th:first-child, .format-defaults td:first-child { text-align: left; }
+
+/* Bend lines in DXF files. */
+.field-row input.narrow { flex: 0 1 140px; }
+.field-row input.number { flex: 0 0 72px; }
+#bend-note-format { font-family: var(--mono); }
+#bend-settings .field-row label { min-width: 0; }
+.field-row.sub-option { width: calc(100% - 22px); }
+
+/* A multibody part's checklist: each format with "Each body" and "One file". */
+.format-menu.grouped { min-width: 280px; }
+.format-menu-group.format-grid { grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 14px; align-items: center; }
+.format-grid-heading { font-size: 11px; color: var(--muted); text-align: center; }
+.format-grid-cell { display: flex; justify-content: center; min-width: 52px; }
+.format-grid-name { white-space: nowrap; }

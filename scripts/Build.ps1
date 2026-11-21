@@ -11,7 +11,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $ui = Join-Path $root 'window'
-$source = Join-Path $root 'addin\AutoExport.cs'
+# Every .cs file in addin\ (AutoExport.cs, and Dxf.cs for finishing flat-pattern DXF files).
+$source = @(Get-ChildItem -LiteralPath (Join-Path $root 'addin') -Filter '*.cs' -File | ForEach-Object FullName)
 $dll = Join-Path $out 'AutoExport.dll'
 $common = @('/nologo', '/target:library', '/platform:x64', '/optimize+', "/out:$dll",
     '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
@@ -32,7 +33,7 @@ $iconSource = Join-Path $root 'icons\window'
 $iconTarget = Join-Path $ui 'ui\icons'
 if (Test-Path -LiteralPath $iconTarget) { Remove-Item -LiteralPath $iconTarget -Recurse -Force }
 New-Item -ItemType Directory -Path $iconTarget -Force | Out-Null
-foreach ($name in 'settings', 'refresh-data', 'warning', 'all', 'sheet-metal', 'folder', 'part', 'assembly') {
+foreach ($name in 'settings', 'refresh-data', 'warning', 'all', 'sheet-metal', 'folder', 'part', 'assembly', 'body', 'drawing') {
     Copy-Item -LiteralPath (Join-Path $iconSource "$name.svg") -Destination $iconTarget -Force
 }
 $loading = [IO.File]::ReadAllText((Join-Path $iconSource 'loading.svg'))

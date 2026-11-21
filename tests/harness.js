@@ -15,11 +15,15 @@ const formats = [
 
 function defaults() {
     return {
-        Formats: "step", FlatFormat: "dxf", NameTemplate: "{name}", FlatNameTemplate: "{name}_{item}",
+        AssemblyFormats: "step", PartFormats: "step", SheetFormats: "step,dxf", BodyFormats: "dxf", NameTemplate: "{name}", FlatNameTemplate: "{name}_{item}", BodyNameTemplate: "{name}_{item}",
+        DrawingNameTemplate: "{name}", DrawingFormats: "pdf", FindOtherDrawings: false,
         OutputLocation: "document", OutputFolder: "", Subfolder: "Exports", FolderPerFormat: true,
         FlatGrouping: "none", Conflict: "replace", StepAP: 214, DxfVersion: "R2000", FlatOptions: 5,
         UncheckToolbox: true, UncheckExcluded: true, IncludeSubassemblies: true, AllConfigurations: false,
-        OpenFolder: false, Theme: "white", Font: "Segoe UI"
+        OpenFolder: false, Theme: "white", Font: "Segoe UI",
+        DisplayStyle: "edges", Shadows: false, Gloss: false, Cartoon: false, Perspective: false, PartColors: true,
+        LabelCombined: true, BendStyling: true, BendLayer: "BEND", BendColor: 1, BendLinetype: "CONTINUOUS", BendLineweight: 25,
+        BendNotes: false, BendNoteHeight: 3, BendNoteFormat: "{direction} {angle}\u00B0 R{radius}"
     };
 }
 
@@ -31,7 +35,7 @@ function row(name, extra = {}) {
     return {
         key: file.toLowerCase() + "|" + configuration, path: file, title: name + (kind === "assembly" ? ".SLDASM" : ".SLDPRT"),
         name, kind, configuration, configurations: 1, quantity: 1, top: false, toolbox: false, excluded: false,
-        isVirtual: false, sheetBodies: 0, material: "", properties: {}, problem: "", flats: [], ...extra
+        isVirtual: false, sheetBodies: 0, material: "", properties: {}, problem: "", flats: [], bodies: [], ...extra
     };
 }
 
@@ -53,9 +57,16 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
     const html = fs.readFileSync(path.join(ui, "index.html"), "utf8").replace(/<script[^>]*src=[^>]*><\/script>/g, "");
     const dom = new JSDOM(html, {runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/"});
     const window = dom.window;
+    // jsdom has no canvas: the viewer falls back to drawing nothing, but still shows and hides.
+    window.HTMLCanvasElement.prototype.getContext = () => null;
     const data = {
         version: "0.1.0", settings: {...defaults(), ...settings}, defaults: defaults(), formats,
-        flatFormats: [{key: "dxf", name: "DXF", extension: ".dxf"}, {key: "dwg", name: "DWG", extension: ".dwg"}],
+        flatFormats: [{key: "dxf", name: "DXF", extension: ".dxf", combined: false, base: "dxf"},
+            {key: "dwg", name: "DWG", extension: ".dwg", combined: false, base: "dwg"},
+            {key: "dxfall", name: "DXF, all in one", extension: ".dxf", combined: true, base: "dxf"},
+            {key: "dwgall", name: "DWG, all in one", extension: ".dwg", combined: true, base: "dwg"}],
+        drawingFormats: [{key: "pdf", name: "PDF", extension: ".pdf", folder: "PDF"}, {key: "dxf", name: "DXF", extension: ".dxf", folder: "Drawing DXF"},
+            {key: "dwg", name: "DWG", extension: ".dwg", folder: "Drawing DWG"}, {key: "edrw", name: "eDrawings", extension: ".edrw", folder: "eDrawings"}],
         dxfVersions: [{key: "R12", name: "R12"}, {key: "R2000", name: "R2000-2002"}, {key: "R2018", name: "R2018 and later"}],
         presets, activePreset, scan: scan ?? scanOf([])
     };
@@ -79,6 +90,7 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
             if (reply) setTimeout(() => push({requestId: message.RequestId, ...reply}), 2);
         }
     }}};
+    window.eval(fs.readFileSync(path.join(ui, "viewer.js"), "utf8"));
     window.eval(fs.readFileSync(path.join(ui, "window.js"), "utf8"));
     const $ = selector => window.document.querySelector(selector);
     const $$ = selector => [...window.document.querySelectorAll(selector)];
@@ -92,7 +104,32 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
         last: action => sent.filter(message => !action || message.Action === action).at(-1),
         names: () => $$("#rows tr").map(tr => tr.cells[1].textContent),
         row: rowElement,
-        files: name => [...rowElement(name).cells[5].querySelectorAll(".row-files:not(.more)")].map(span => span.textContent),
+        files: name => [...rowElement(name).cells[6].querySelectorAll(".row-files:not(.more)")].map(span => span.textContent),
+        // The row's Formats button text, and its Formats menu.
+        formats: name => rowElement(name).cells[5].querySelector("button").textContent,
+        openFormats: name => rowElement(name).cells[5].querySelector("button").click(),
+        setFormat: (name, key, on) => {
+            rowElement(name).cells[5].querySelector("button").click();
+            const box = $(`#format-menu input[data-format="${key}"]`);
+            box.checked = on;
+            fire(box, "change");
+            $("#format-menu").hidden = true;
+        },
+        // A multibody part's "Each body" box for a format.
+        setEach: (name, key, on) => {
+            rowElement(name).cells[5].querySelector("button").click();
+            const box = $(`#format-menu input[data-each="${key}"]`);
+            box.checked = on;
+            fire(box, "change");
+            $("#format-menu").hidden = true;
+        },
+        checked: name => rowElement(name).cells[0].querySelector("input").checked,
+        // Settings > Export options: the formats a kind of row starts with.
+        setDefault: (kind, key, on) => {
+            const box = $(`#defaults-body input[data-kind="${kind}"][data-format="${key}"]`);
+            box.checked = on;
+            fire(box, "change");
+        },
         check: (name, on) => { const box = rowElement(name).cells[0].querySelector("input"); box.checked = on; fire(box, "change"); },
         type: (element, value) => { element.value = value; fire(element, "input"); },
         choose: (name, value) => { const radio = $(`input[name="${name}"][value="${value}"]`); radio.checked = true; fire(radio, "change"); },
@@ -103,4 +140,15 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
     };
 }
 
-module.exports = {openWindow, row, flat, scanOf, defaults};
+// A drawing as the scan reports it, of the rows with these keys.
+function drawing(name, models) {
+    const path = "C:\\Jobs\\" + name + ".SLDDRW";
+    return {key: path.toLowerCase() + "|drawing", path, title: name + ".SLDDRW", name, models};
+}
+
+// A body of a multibody part as the scan reports it: a cut-list item (or a solid body) with its properties.
+function body(item, extra = {}) {
+    return {item, bodies: 1, sheet: false, material: "", properties: {}, ...extra};
+}
+
+module.exports = {openWindow, row, flat, body, drawing, scanOf, defaults};
