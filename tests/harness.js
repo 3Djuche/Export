@@ -24,7 +24,7 @@ function defaults() {
         DisplayStyle: "edges", Shadows: false, Gloss: false, Cartoon: false, Perspective: false, PartColors: true,
         LabelCombined: true, BendStyling: true, BendLayer: "BEND", BendColor: 1, BendLinetype: "CONTINUOUS", BendLineweight: 25,
         BendNotes: false, BendNoteHeight: 3, BendNoteFormat: "{direction} {angle}\u00B0 R{radius}",
-        ExportReport: false, ExportZip: false, FormatOptions: {}, FormatFolders: {}, KeepOnTop: true, PlateFlats: false
+        ExportReport: false, ExportZip: false, FormatOptions: {}, FormatFolders: {}, KeepOnTop: true, PlateFlats: false, LibraryFolders: []
     };
 }
 

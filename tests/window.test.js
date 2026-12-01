@@ -1053,3 +1053,40 @@ test("the window isn't kept on top while SolidWorks exports, and goes back on to
     await app.tick();
     assert.deepEqual(app.onTop.slice(before), [false, true]);
 });
+
+test("plates are under a Plates filter of their own, not Sheet metal, which shows only when there are some", async () => {
+    const app = await openWindow({scan: scanOf(plates()), settings: {PlateFlats: true}});
+    const button = key => app.$(`#kind-filters [data-filter="${key}"]`);
+    assert.equal(button("sheet").querySelector(".count").textContent, "0");
+    assert.equal(button("plate").querySelector(".count").textContent, "3");
+    button("plate").click();
+    assert.deepEqual(app.names(), ["Base", "PLATE <2>in Base", "Gusset"]);
+    const plain = await openWindow({scan: scanOf(assembly())});
+    assert.equal(plain.$('#kind-filters [data-filter="plate"]'), null);
+});
+
+test("library folders are a setting: adding or removing one scans again, and purchased parts are tagged", async () => {
+    let browsed;
+    const app = await openWindow({scan: scanOf([row("Frame", {kind: "assembly", top: true}), row("Washer", {purchased: true}), row("Bolt", {toolbox: true, purchased: true})]),
+        respond: message => {
+            if (message.Action === "browse") { browsed = message; return {type: "folder", path: "C:\\Vendor\\McMaster"}; }
+            if (message.Action === "refresh") return scanOf([row("Frame", {kind: "assembly", top: true})]);
+            return null;
+        }});
+    assert.ok(app.row("Washer").textContent.includes("Purchased"));
+    assert.ok(app.row("Bolt").textContent.includes("Toolbox"));
+    assert.ok(!app.row("Bolt").textContent.includes("Purchased"));
+    app.$("#open-settings").click();
+    assert.equal(app.$("#library-folders-none").hidden, false);
+    app.$("#add-library-folder").click();
+    await app.tick();
+    assert.equal(browsed.Purpose, "library");
+    assert.deepEqual([...app.$$("#library-folders li span")].map(span => span.textContent), ["C:\\Vendor\\McMaster"]);
+    app.$("#close-settings").click();
+    await app.tick();
+    const refresh = app.sent.filter(message => message.Action === "refresh").at(-1);
+    assert.deepEqual(refresh.Settings.LibraryFolders, ["C:\\Vendor\\McMaster"]);
+    app.$("#open-settings").click();
+    app.$("#library-folders li button").click();
+    assert.equal(app.$$("#library-folders li").length, 0);
+});

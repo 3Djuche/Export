@@ -43,7 +43,7 @@ let componentIndex = new Map();
 const presetKeys = ["AssemblyFormats", "PartFormats", "SheetFormats", "BodyFormats", "NameTemplate", "FlatNameTemplate", "BodyNameTemplate", "OutputLocation", "OutputFolder", "Subfolder",
     "FolderPerFormat", "FlatGrouping", "Conflict", "StepAP", "DxfVersion", "FlatOptions", "UncheckToolbox", "UncheckExcluded",
     "IncludeSubassemblies", "AllConfigurations", "OpenFolder", "DrawingFormats", "DrawingNameTemplate", "FindOtherDrawings", "LabelCombined", "BendStyling", "BendLayer", "BendColor", "BendLinetype", "BendLineweight",
-    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats"];
+    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats", "LibraryFolders"];
 
 // ---------------------------------------------------------------------------------------------------------------
 // File names
@@ -551,16 +551,18 @@ function plan() {
 // The table
 // ---------------------------------------------------------------------------------------------------------------
 
-const filterKeys = ["all", "assembly", "part", "body", "sheet", "drawing"];
-const filterLabels = {all: "All", assembly: "Assemblies", part: "Parts", body: "Bodies", sheet: "Sheet metal", drawing: "Drawings"};
-const filterIcons = {all: "all.svg", assembly: "assembly.svg", part: "part.svg", body: "body.svg", sheet: "sheet-metal.svg", drawing: "drawing.svg"};
+const filterKeys = ["all", "assembly", "part", "body", "sheet", "plate", "drawing"];
+const filterLabels = {all: "All", assembly: "Assemblies", part: "Parts", body: "Bodies", sheet: "Sheet metal", plate: "Plates", drawing: "Drawings"};
+const filterIcons = {all: "all.svg", assembly: "assembly.svg", part: "part.svg", body: "body.svg", sheet: "sheet-metal.svg", plate: "part.svg", drawing: "drawing.svg"};
 
 function matchesFilter(row, key) {
     if (key === "assembly") return row.kind === "assembly";
     if (key === "part") return row.kind === "part";
     if (key === "body") return row.kind === "body";
     if (key === "drawing") return row.kind === "drawing";
-    if (key === "sheet") return row.kind === "body" ? row.sheet : row.kind === "part" && (row.flats?.length ?? 0) > 0;
+    // Sheet metal is sheet metal only; plates given a flat pattern (Settings) are under Plates.
+    if (key === "sheet") return row.kind === "body" ? Boolean(row.sheet) : row.kind === "part" && (row.flats ?? []).some(flat => !flat.plate);
+    if (key === "plate") return row.kind === "body" ? Boolean(row.plate) : row.kind === "part" && (row.flats ?? []).some(flat => flat.plate);
     return true;
 }
 
@@ -716,6 +718,7 @@ function buildRow(row) {
 
     const notes = document.createElement("td");
     if (row.toolbox) notes.append(tag("Toolbox", "toolbox"));
+    else if (row.purchased) notes.append(tag("Purchased", "toolbox"));
     if (row.excluded) notes.append(tag("Not in BOM", "excluded"));
     if (row.isVirtual) notes.append(tag("Virtual", "virtual"));
     if (row.problem) {
@@ -959,7 +962,9 @@ function emptyText() {
 
 function renderFilters() {
     const container = $("#kind-filters");
-    container.replaceChildren(...filterKeys.map(key => {
+    // Plates only when there are some (Settings > Flat patterns > Give plates a flat pattern too).
+    const shown = filterKeys.filter(key => key !== "plate" || filter === key || rows.some(row => matchesFilter(row, key)));
+    container.replaceChildren(...shown.map(key => {
         const button = document.createElement("button");
         button.type = "button";
         button.dataset.filter = key;
@@ -1029,6 +1034,7 @@ function renderDetails() {
     fact(facts, "Sheet metal", sheetFlats ? sheetFlats + (sheetFlats === 1 ? " flat pattern" : " flat patterns") : "");
     fact(facts, "Plates", plateFlats ? plateFlats + (plateFlats === 1 ? " plate, exported by its face's outline" : " plates, exported by their faces' outlines") : "");
     fact(facts, "Bodies", row.bodies?.length ? row.bodies.length + " (listed under it)" : "");
+    fact(facts, "Purchased", row.purchased ? (row.toolbox ? "A Toolbox part" : "In a library folder (Settings > Flat patterns)") + ", so it has no flat patterns" : "");
     }
 
     if (row.kind !== "body" && row.flats?.length) {
@@ -1579,6 +1585,7 @@ function syncControls() {
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
     $("#label-combined").checked = Boolean(settings.LabelCombined);
     $("#plate-flats").checked = Boolean(settings.PlateFlats);
+    renderLibraryFolders();
     $("#export-report").checked = Boolean(settings.ExportReport);
     $("#export-zip").checked = Boolean(settings.ExportZip);
     for (const select of $$("[data-format-option]")) {
@@ -1665,7 +1672,7 @@ $("#close-batch").addEventListener("click", () => {
 for (const selector of ["#batch-parts", "#batch-assemblies"]) $(selector).addEventListener("change", renderBatch);
 
 $("#batch-add-folder").addEventListener("click", async () => {
-    const chosen = await run("browse", {Folder: batchFiles[0]?.path.replace(/\\[^\\]*$/, "") || scan.documentFolder}, "");
+    const chosen = await run("browse", {Folder: batchFiles[0]?.path.replace(/\\[^\\]*$/, "") || scan.documentFolder, Purpose: "batch"}, "");
     if (chosen?.type !== "folder" || !chosen.path) { renderBatch(); return; }
     const listed = await run("listFolder", {Folder: chosen.path, Subfolders: $("#batch-subfolders").checked}, "Listing " + chosen.path + "...");
     if (listed?.type !== "files") {
@@ -1767,6 +1774,40 @@ for (const radio of $$('input[name="conflict"]'))
 $("#find-other-drawings").addEventListener("change", () => {
     settings.FindOtherDrawings = $("#find-other-drawings").checked;
     rescanNeeded = true;
+    update();
+});
+// Folders of purchased, vendor or library parts: their parts get no flat patterns. Changing the list scans again.
+function renderLibraryFolders() {
+    const folders = settings.LibraryFolders ?? [];
+    $("#library-folders-none").hidden = folders.length > 0;
+    $("#library-folders").replaceChildren(...folders.map((folder, index) => {
+        const item = document.createElement("li");
+        const text = document.createElement("span");
+        text.textContent = folder;
+        text.title = folder;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", "Remove " + folder);
+        remove.addEventListener("click", () => {
+            settings.LibraryFolders = folders.filter((_, other) => other !== index);
+            rescanNeeded = true;
+            renderLibraryFolders();
+            update();
+        });
+        item.append(text, remove);
+        return item;
+    }));
+}
+$("#add-library-folder").addEventListener("click", async () => {
+    const message = await run("browse", {Folder: (settings.LibraryFolders ?? []).at(-1) || scan.documentFolder, Purpose: "library"}, "");
+    if (message?.type !== "folder" || !message.path) return;
+    const folders = settings.LibraryFolders ?? [];
+    if (!folders.some(folder => folder.toLowerCase() === message.path.toLowerCase())) {
+        settings.LibraryFolders = [...folders, message.path];
+        rescanNeeded = true;
+    }
+    renderLibraryFolders();
     update();
 });
 $("#plate-flats").addEventListener("change", () => {
@@ -2061,8 +2102,9 @@ $("#preset-load").addEventListener("click", () => {
     const preset = findPreset(presetList.value);
     if (!preset) return;
     // Settings that decide what the scan finds: a preset that changes them rescans when Settings is closed.
-    const scanKeys = ["IncludeSubassemblies", "AllConfigurations", "FindOtherDrawings", "PlateFlats"];
-    if (scanKeys.some(key => Boolean(preset.settings[key]) !== Boolean(settings[key]))) rescanNeeded = true;
+    const scanKeys = ["IncludeSubassemblies", "AllConfigurations", "FindOtherDrawings", "PlateFlats", "LibraryFolders"];
+    const same = (a, b) => Array.isArray(a) || Array.isArray(b) ? JSON.stringify(a ?? []) === JSON.stringify(b ?? []) : Boolean(a) === Boolean(b);
+    if (scanKeys.some(key => !same(preset.settings[key], settings[key]))) rescanNeeded = true;
     Object.assign(settings, preset.settings);
     activePreset = preset.name;
     syncControls();

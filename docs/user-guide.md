@@ -137,7 +137,9 @@ Each row has its own formats, in its **Formats** column. Click it for a checklis
   drawing (Drawing, or DWG and Drawing all in one), a plate is drawn at 1:1 looking straight at its face (a view
   relative to the model, with an end as Right), beside the sheet-metal flat patterns. A body counts as a
   plate when its largest face has a parallel face facing the other way, its volume is that face's area times the
-  distance between them (within 5%, for chamfers and countersinks), and it's less than half as thick as it is wide.
+  distance between them (within 5%, for chamfers and countersinks), and it's less than half as thick as it is wide. Toolbox parts are never plates, and neither is a washer
+  or spacer (a round face with one round hole). Plates are listed under a **Plates** filter of their own, apart from
+  **Sheet metal**.
   Turning the setting on or off scans again.
 - **Flat-pattern drawing (Drawing):** a SolidWorks drawing (`.slddrw`) of the flat pattern at 1:1, made from your
   default drawing template (Tools > Options > System Options > Default Templates), on a sheet sized to fit, in the
@@ -289,6 +291,10 @@ Click the gear button. Changes apply straight away; **Save settings** keeps them
   besides the outline and holes: bend lines (on by default), forming tools, library features, sketches, hidden edges,
   and merging coplanar faces; and whether plates (flat bodies that aren't sheet metal) get a flat pattern too (off to
   start with).
+- **Purchased, vendor and library parts:** these never get flat patterns, sheet metal or not, and are tagged
+  **Purchased** in the table. Toolbox parts always count. Add the folders where you keep bought-in parts (vendor
+  downloads, a hardware library) with **Add folder...**: every part in them, or in a folder inside them, counts too.
+  Adding or removing a folder scans again.
 - **One file for all of a part's flat patterns:** whether each is labeled with its Description (or cut-list item) and
   quantity.
 - **Bend lines in DXF files:** bend lines go on their own layer (BEND by default) with the color, line type (continuous,

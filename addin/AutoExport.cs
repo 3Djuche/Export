@@ -568,6 +568,8 @@ namespace AutoExport
             public string Item { get; set; }
             public Output[] Outputs { get; set; }
             public string Folder { get; set; }
+            // What a folder is being chosen for (browse): "library", "batch", or the export folder.
+            public string Purpose { get; set; }
             public string PresetsJson { get; set; }
             public string ActivePreset { get; set; }
             public string PresetName { get; set; }
@@ -634,7 +636,7 @@ namespace AutoExport
                         Reply(current, ImportPreset(current));
                         return;
                     case "browse":
-                        Reply(current, BrowseFolder(current, message.Folder));
+                        Reply(current, BrowseFolder(current, message.Folder, message.Purpose));
                         return;
                     case "openFolder":
                         Reply(current, OpenFolder(message.Folder));
@@ -708,13 +710,16 @@ namespace AutoExport
         // Asks for the export folder with Windows' own folder picker (the Explorer-style one, with the address bar,
         // Quick access and search), owned by the Auto Export window. Falls back to the older folder tree if Windows
         // won't show it. An empty path means the user canceled.
-        private object BrowseFolder(Session current, string start)
+        private object BrowseFolder(Session current, string start, string purpose)
         {
             var window = current.Window();
+            string title = purpose == "library" ? "Choose a folder of purchased, vendor or library parts"
+                : purpose == "batch" ? "Choose a folder of parts and assemblies to export" : "Choose the folder to export to";
+            string button = purpose == "library" || purpose == "batch" ? "Add folder" : "Export here";
             string chosen;
-            if (PickFolder(window, start, out chosen)) return new { type = "folder", path = chosen ?? "" };
+            if (PickFolder(window, start, title, button, out chosen)) return new { type = "folder", path = chosen ?? "" };
             using (var dialog = new System.Windows.Forms.FolderBrowserDialog {
-                Description = "Choose the folder to export to", ShowNewFolderButton = true
+                Description = title, ShowNewFolderButton = purpose != "library" && purpose != "batch"
             })
             {
                 if (!String.IsNullOrEmpty(start) && Directory.Exists(start)) dialog.SelectedPath = start;
@@ -725,7 +730,7 @@ namespace AutoExport
 
         // The Windows Vista-and-later file dialog in folder mode (IFileOpenDialog with FOS_PICKFOLDERS). True when it
         // was shown, with `chosen` null if the user canceled; false if it couldn't be shown at all.
-        private static bool PickFolder(IntPtr owner, string start, out string chosen)
+        private static bool PickFolder(IntPtr owner, string start, string title, string button, out string chosen)
         {
             chosen = null;
             IFileDialog dialog = null;
@@ -737,8 +742,8 @@ namespace AutoExport
                 dialog.GetOptions(out options);
                 // Pick folders, real file-system folders only, and they must exist.
                 dialog.SetOptions(options | 0x20 | 0x40 | 0x800);
-                dialog.SetTitle("Choose the folder to export to");
-                dialog.SetOkButtonLabel("Export here");
+                dialog.SetTitle(title);
+                dialog.SetOkButtonLabel(button);
                 if (!String.IsNullOrEmpty(start) && Directory.Exists(start))
                 {
                     try
@@ -830,6 +835,8 @@ namespace AutoExport
         private sealed class Row
         {
             public IModelDoc2 Model;
+            // A Toolbox part, or one in a library folder (Settings): bought, not made, so it has no flat patterns.
+            public bool Purchased;
             public string Key;
             public string Path = "";
             public string Title = "";
@@ -896,6 +903,7 @@ namespace AutoExport
             RestoreLightweight(current);
             CutListsBuilt.Clear();
             PlatesWanted = settings.PlateFlats;
+            LibraryFolders = settings.LibraryFolders ?? new List<string>();
             current.Document = document;
             current.DocumentTitle = document.GetTitle();
             current.Rows.Clear();
@@ -1109,6 +1117,7 @@ namespace AutoExport
                 key = row.Key, path = row.Path, title = row.Title, name = row.Name, kind = row.Kind, configuration = row.Configuration,
                 configurations = row.Configurations, quantity = row.Quantity, top = row.Top, toolbox = row.Toolbox,
                 excluded = row.Excluded, within = row.Within, isVirtual = row.Virtual, sheetBodies = row.SheetBodies, material = row.Material,
+                purchased = row.Purchased,
                 properties = row.Properties, problem = row.Problem,
                 flats = row.Flats.Select(flat => new { item = flat.Item, bodies = flat.Bodies, plate = flat.Plate, properties = flat.Properties }).ToList(),
                 bodies = row.BodyItems.Select(body => new {
@@ -1248,6 +1257,7 @@ namespace AutoExport
                 row.Excluded = isExcluded;
                 try { row.Virtual = component.IsVirtual; } catch (COMException) { }
                 try { row.Toolbox = model.Extension.ToolboxPartType != 0; } catch (COMException) { }
+                row.Purchased = row.Toolbox || InLibrary(path);
                 if (!isAssembly)
                 {
                     try
@@ -1255,10 +1265,11 @@ namespace AutoExport
                         object bodyInfo;
                         var solids = component.GetBodies3((int)swBodyType_e.swSolidBody, out bodyInfo) as object[];
                         row.Bodies = solids == null ? 0 : solids.Length;
-                        row.SheetBodies = SheetBodies(solids);
+                        // A purchased part (Toolbox, or in a library folder) has no flat patterns, sheet metal or not.
+                        row.SheetBodies = row.Purchased ? 0 : SheetBodies(solids);
                         // A one-body part needs no configuration switch to be read as a plate (its body's shape is
                         // the same in the assembly); a multibody part's plates are read with its bodies below.
-                        if (PlatesWanted && row.SheetBodies == 0 && row.Bodies == 1) row.Flats = PlateFlats(model, solids);
+                        if (PlatesWanted && !row.Purchased && row.SheetBodies == 0 && row.Bodies == 1) row.Flats = PlateFlats(model, solids);
                     }
                     catch (COMException) { }
                 }
@@ -1343,7 +1354,7 @@ namespace AutoExport
                     row.Flats = ReadFlats(model, row.SheetBodies);
                     row.Problem = UnmatchedFlats(model, row.Flats);
                 }
-                if (PlatesWanted) row.Flats.AddRange(PlateFlats(model, part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[]));
+                if (PlatesWanted && !row.Purchased) row.Flats.AddRange(PlateFlats(model, part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[]));
                 if (row.Bodies > 1) row.BodyItems = ReadBodies(model, part, row.Configuration);
                 MarkPlates(row);
             }
@@ -1358,22 +1369,54 @@ namespace AutoExport
             if (part == null) return;
             var bodies = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             row.Bodies = bodies == null ? 0 : bodies.Length;
-            row.SheetBodies = SheetBodies(bodies);
+            bool toolbox = false;
+            try { toolbox = model.Extension.ToolboxPartType != 0; } catch (COMException) { }
+            row.Purchased = toolbox || InLibrary(row.Path);
+            row.SheetBodies = row.Purchased ? 0 : SheetBodies(bodies);
             if (row.SheetBodies > 0)
             {
                 row.Flats = ReadFlats(model, row.SheetBodies);
                 row.Problem = UnmatchedFlats(model, row.Flats);
             }
-            if (PlatesWanted) row.Flats.AddRange(PlateFlats(model, bodies));
+            if (PlatesWanted && !row.Purchased) row.Flats.AddRange(PlateFlats(model, bodies));
             if (row.Bodies > 1) row.BodyItems = ReadBodies(model, part, row.Configuration);
             MarkPlates(row);
+        }
+
+        // Folders of purchased, vendor or library parts (Settings), for this scan.
+        private static List<string> LibraryFolders = new List<string>();
+
+        // Whether a part's file is in one of the library folders, or a folder under one.
+        internal static bool InLibrary(string path)
+        {
+            return InFolders(path, LibraryFolders);
+        }
+
+        internal static bool InFolders(string path, IEnumerable<string> folders)
+        {
+            if (String.IsNullOrEmpty(path)) return false;
+            string full;
+            try { full = Path.GetFullPath(path); } catch (Exception) { return false; }
+            foreach (var folder in folders)
+            {
+                if (String.IsNullOrWhiteSpace(folder)) continue;
+                string root, trimmed = folder.Trim();
+                // A drive alone ("D:") is its root, not its current folder.
+                if (trimmed.EndsWith(":")) trimmed += Path.DirectorySeparatorChar;
+                try { root = Path.GetFullPath(trimmed).TrimEnd('\\', '/') + Path.DirectorySeparatorChar; } catch (Exception) { continue; }
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
         }
 
         // A body listed under a part is a plate when one of the part's flat patterns is that plate.
         private static void MarkPlates(Row row)
         {
             foreach (var body in row.BodyItems)
+            {
+                if (row.Purchased) body.Sheet = false;
                 body.Plate = !body.Sheet && row.Flats.Any(flat => flat.Plate && flat.Item == body.Item);
+            }
         }
 
         // File properties, overridden by the configuration's own, and the part's material.
@@ -1764,8 +1807,14 @@ namespace AutoExport
             bool full = prepared.Opened || !String.Equals(prepared.Configuration, row.Configuration, StringComparison.Ordinal);
             ExportLog.Note("  rebuilding " + row.Title + " [" + row.Configuration + "]" + (full ? " in full" : ""));
             if (full) LateCall(model, "ForceRebuild3", false); else LateCall(model, "EditRebuild3");
-            // And drawn once, as a window SolidWorks has just opened hasn't been yet.
-            if (prepared.Opened) LateCall(model, "GraphicsRedraw2");
+            // And drawn once, as a window SolidWorks has just opened hasn't been yet. Then SolidWorks is let finish
+            // opening and activating it (its pending window messages are handled), as its first flat-pattern export
+            // of a part opened here has failed every time without that, and a part already open never did.
+            if (prepared.Opened)
+            {
+                LateCall(model, "GraphicsRedraw2");
+                LetSolidWorksCatchUp();
+            }
             ExportLog.Note("  rebuilt");
             return prepared;
         }
@@ -1777,6 +1826,37 @@ namespace AutoExport
             // wasn't opened here (a virtual component, exported where it's loaded) is left alone.
             if (prepared.Opened)
                 try { app.CloseDoc(prepared.Model.GetTitle()); } catch (Exception) { }
+            // Every face, body and feature read from the part holds SolidWorks' object alive until .NET lets go of it,
+            // which over a long export is thousands of them; they're let go of after each part, so SolidWorks can
+            // free them.
+            prepared.Model = null;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            ExportLog.Note("  SolidWorks is using " + (System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / (1024 * 1024)) +
+                " MB, " + OpenDocumentCount() + " documents open");
+        }
+
+        // Lets SolidWorks handle what's waiting in its window queue (a window being opened and activated), as it
+        // would between two clicks; requests from the Auto Export window meanwhile wait their turn.
+        private static void LetSolidWorksCatchUp()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                try { System.Windows.Forms.Application.DoEvents(); } catch (Exception) { }
+                System.Threading.Thread.Sleep(50);
+            }
+            ExportLog.Note("  let SolidWorks finish opening the window");
+        }
+
+        private static int OpenDocumentCount()
+        {
+            try
+            {
+                var documents = SolidWorksApp == null ? null : SolidWorksApp.GetDocuments() as object[];
+                return documents == null ? 0 : documents.Length;
+            }
+            catch (COMException) { return 0; }
         }
 
         private object Export(Session current, Output[] outputs, ExportSettings settings, int build, string[][] report)
@@ -2997,6 +3077,9 @@ namespace AutoExport
             public bool LabelCombined { get; set; }
             // List plates (flat bodies of one thickness that aren't sheet metal) with flat patterns: their face's outline.
             public bool PlateFlats { get; set; }
+            // Folders of purchased, vendor or library parts: parts in them (or under them) get no flat patterns, as
+            // Toolbox parts don't.
+            public List<string> LibraryFolders { get; set; }
             public string BendLayer { get; set; }
             public int BendColor { get; set; }
             public string BendLinetype { get; set; }
@@ -3039,7 +3122,7 @@ namespace AutoExport
                     DisplayStyle = "edges", Shadows = false, Gloss = false, Cartoon = false, Perspective = false, PartColors = true,
                     LabelCombined = true, BendStyling = true, BendLayer = "BEND", BendColor = 1, BendLinetype = "CONTINUOUS", BendLineweight = 25,
                     BendNotes = false, BendNoteHeight = 3, BendNoteFormat = "{direction} {angle}° R{radius}",
-                    ExportReport = false, ExportZip = false, KeepOnTop = true, PlateFlats = false,
+                    ExportReport = false, ExportZip = false, KeepOnTop = true, PlateFlats = false, LibraryFolders = new List<string>(),
                     FormatOptions = new Dictionary<string, int>(), FormatFolders = new Dictionary<string, string>()
                 };
             }
@@ -3084,6 +3167,11 @@ namespace AutoExport
                     BendNoteHeight = BendNoteHeight >= 0.5 && BendNoteHeight <= 50 ? BendNoteHeight : defaults.BendNoteHeight,
                     BendNoteFormat = Text(BendNoteFormat, defaults.BendNoteFormat),
                     ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, PlateFlats = PlateFlats,
+                    LibraryFolders = (LibraryFolders ?? new List<string>())
+                        .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)
+                        .Select(folder => folder.Trim().TrimEnd('\\', '/'))
+                        .Where(folder => folder.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Take(50).ToList(),
                     FormatOptions = (FormatOptions ?? new Dictionary<string, int>())
                         .Where(pair => pair.Key != null && Regex.IsMatch(pair.Key, @"^[a-z0-9_.]{1,40}$")).Take(100)
                         .ToDictionary(pair => pair.Key, pair => pair.Value),

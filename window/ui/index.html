@@ -218,6 +218,10 @@
           <label class="check"><input type="checkbox" data-flat-option="16"> Merge coplanar faces</label>
           <label class="check"><input type="checkbox" id="plate-flats"> Give plates a flat pattern too</label>
           <p class="hint">A plate is a body that isn't sheet metal but is flat and of one thickness, such as a plate modeled as an extrude. Its DXF or DWG is the outline of its face, with its holes. Plates have no bend lines; in a drawing, a plate is drawn looking straight at its face.</p>
+          <span>Purchased, vendor and library parts get no flat patterns: Toolbox parts, and parts in these folders (and the folders inside them):</span>
+          <ul id="library-folders" class="library-folders"></ul>
+          <p id="library-folders-none" class="hint">No folders yet.</p>
+          <div><button type="button" id="add-library-folder">Add folder...</button></div>
           <span>When a part's flat patterns are in one file (DXF, all in one):</span>
           <label class="check"><input type="checkbox" id="label-combined"> Label each one with its Description (or cut-list item) and quantity</label>
           <p class="hint">They're laid out in rows without overlapping, with a gap of a tenth of the largest one between them.</p>

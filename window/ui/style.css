@@ -412,3 +412,8 @@ details.sub-option > summary { cursor: pointer; margin: 4px 0; }
 .batch-progress .failed { color: var(--error); }
 #batch-panel > .settings-content { flex: 1; min-height: 0; }
 .batch-folder-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+
+/* Library folders (Settings > Flat patterns): one per line, with Remove at the end. */
+.library-folders { list-style: none; margin: 4px 0; padding: 0; }
+.library-folders li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.library-folders li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

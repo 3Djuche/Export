@@ -48,6 +48,8 @@ static class AddInTests
         Test("export times read as seconds or minutes", Durations);
         Test("a flat body of one thickness is a plate, with its thickness and size; a block or a stepped body isn't", FindsPlates);
         Test("plate sizes are written in the part's units", PlateLengths);
+        Test("a washer (round, with one round hole) isn't a plate; a round plate with bolt holes or a square one is", FindsWashers);
+        Test("a part is in a library folder when its file is in it or a folder under it", LibraryFolders);
         Test("DXF: bend note text drops what SolidWorks didn't report", NoteTexts);
         Test("the export report is a CSV with each file's details, safe for spreadsheets", WritesReport);
         Test("the zip holds the files under their folders", WritesZip);
@@ -486,7 +488,10 @@ static class AddInTests
 
     // ---------- Plates: a body and its faces as SolidWorks gives them, read late bound ----------
 
-    public sealed class FakeCurve { public bool Line = true; public bool IsLine() { return Line; } }
+    public sealed class FakeCurve { public bool Line = true; public bool Circle; public bool IsLine() { return Line; } public bool IsCircle() { return Circle; } }
+    public sealed class FakeLoop { public object[] Edges; public object GetEdges() { return Edges; } }
+    public sealed class FakeRoundEdge { public bool Round = true; public object GetCurve() { return new FakeCurve { Line = !Round, Circle = Round }; } }
+    public sealed class FakeLoopFace { public object[] Loops; public object GetLoops() { return Loops; } }
     public sealed class FakeVertex { public double[] Point; public object GetPoint() { return Point; } }
     public sealed class FakeEdge
     {
@@ -553,6 +558,26 @@ static class AddInTests
         True(Call("Plate", Box(0.15, 0.1, 0.0125, 0.15 * 0.1 * 0.0125 * 0.8)) == null, "a body with a step or pocket isn't");
         var sheet = Box(0.15, 0.1, 0.0125); sheet.Sheet = true;
         True(Call("Plate", sheet) == null, "sheet metal has its own flat pattern");
+    }
+
+    static void FindsWashers()
+    {
+        Func<bool[][], object> face = loops => new FakeLoopFace {
+            Loops = loops.Select(edges => (object)new FakeLoop { Edges = edges.Select(round => (object)new FakeRoundEdge { Round = round }).ToArray() }).ToArray() };
+        Equal(true, Call("Washer", face(new[] { new[] { true }, new[] { true } })));
+        Equal(true, Call("Washer", face(new[] { new[] { true, true }, new[] { true } })));
+        Equal(false, Call("Washer", face(new[] { new[] { true }, new[] { true }, new[] { true }, new[] { true } })));
+        Equal(false, Call("Washer", face(new[] { new[] { false, false, false, false }, new[] { true } })));
+        Equal(false, Call("Washer", face(new[] { new[] { true } })));
+    }
+
+    static void LibraryFolders()
+    {
+        var folders = new List<string> { Path.Combine(Path.GetTempPath(), "Vendor") + Path.DirectorySeparatorChar, Path.Combine(Path.GetTempPath(), "Lib") };
+        Equal(true, Call("InFolders", Path.Combine(Path.GetTempPath(), "Vendor", "McMaster", "91251A540.SLDPRT"), folders));
+        Equal(true, Call("InFolders", Path.Combine(Path.GetTempPath(), "Lib", "Washer.sldprt"), folders));
+        Equal(false, Call("InFolders", Path.Combine(Path.GetTempPath(), "Library", "Plate.sldprt"), folders));
+        Equal(false, Call("InFolders", "", folders));
     }
 
     static void PlateLengths()

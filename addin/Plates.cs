@@ -109,12 +109,32 @@ namespace AutoExport
             double minY = points.Min(point => Dot(point, yAxis)), maxY = points.Max(point => Dot(point, yAxis));
             double across = maxX - minX, up = maxY - minY;
             if (2 * thickness > Math.Min(across, up)) return null;
+            if (Washer(top.Item1)) return null;
             double height = Dot(top.Item3, normal3);
             var origin = Add(Add(Scale(xAxis, minX), Scale(yAxis, minY)), Scale(normal3, height));
             return new PlateInfo {
                 Face = top.Item1, Thickness = thickness, Length = Math.Max(across, up), Width = Math.Min(across, up),
                 Origin = origin, XAxis = xAxis, YAxis = yAxis, Normal = normal3
             };
+        }
+
+        // A washer (or a spacer, or a round shim): a face whose outline is round, with one round hole. Flat and of one
+        // thickness, but hardware, not a plate to cut. A round plate with bolt holes has more than one hole, so it stays.
+        internal static bool Washer(object face)
+        {
+            var loops = LateCall(face, "GetLoops") as object[];
+            if (loops == null || loops.Length != 2) return false;
+            foreach (var loop in loops)
+            {
+                var edges = LateCall(loop, "GetEdges") as object[];
+                if (edges == null || edges.Length == 0) return false;
+                foreach (var edge in edges)
+                {
+                    var round = LateCall(LateCall(edge, "GetCurve"), "IsCircle");
+                    if (!(round is bool) || !(bool)round) return false;
+                }
+            }
+            return true;
         }
 
         // The part's plates, as flat patterns: one per cut-list item of plates (its first body stands for the rest),
