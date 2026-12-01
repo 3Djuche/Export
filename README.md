@@ -21,16 +21,28 @@ two work together: flat-pattern file names can use the Description that Auto Cut
 - **Formats per row:** each part, assembly and body has its own formats, chosen in its row: STEP (AP203, AP214 or
   AP242), IGES, Parasolid (x_t and x_b), ACIS, STL, 3MF, AMF, VRML, 3D XML and eDrawings, several at once. Rows start
   from defaults per kind (assemblies, parts, sheet metal, bodies), and one row's formats can be copied to all checked rows.
+- **Grouped choices:** a multibody part's checklist has **Each body** and **One file** for every format (a STEP of each
+  body and/or one STEP of the whole part; a DXF of each flat pattern and/or one DXF or DWG of them all), and an
+  assembly's has **Each component** and **One file** for 3D formats (a file of every part and sub-assembly in it, at
+  every level, and/or one of the whole assembly).
 - **Flat patterns:** one DXF or DWG per sheet-metal cut-list item, at 1:1 straight from the part (no drawing), with
   bend lines, forming tools, sketches and the rest as you choose, in the DXF/DWG version your cutting software needs.
-  Multibody sheet metal exports one file per body, or all of a part's flat patterns in one DXF, laid out side by side
-  without overlapping and labeled with their quantities. In DXF files, bend lines go on their own layer with your color,
+  Optionally, plates that aren't sheet metal (flat bodies of one thickness) get one too: the outline of their face.
+  Multibody sheet metal exports one file per body, or all of a part's flat patterns in one file: a DXF laid out side by
+  side without overlapping and labeled with their quantities, or a DWG made from a flat-pattern drawing of them all. In DXF files, bend lines go on their own layer with your color,
   line type and line weight, and each bend can get a note (UP 90° R0.030).
-- **File names** from templates for parts, bodies and flat patterns (`{name}`, `{config}`, `{qty}`, `{material}`,
+- **File names** from templates for parts, bodies, flat patterns and drawings (`{name}`, `{config}`, `{qty}`, `{material}`,
   `{description}`, `{prop:Any property}`, and for bodies and flat patterns `{item}`, `{thickness}`, `{length}`,
   `{width}`), shown in the table before anything is written.
 - **Folders:** next to the document or in a folder you choose, with a subfolder, a folder per format, and flat patterns
   sorted by thickness or by material and thickness.
+- **Flat-pattern drawings:** a 1:1 SLDDRW of a flat pattern (or all of a part's on one sheet), from your drawing
+  template, on a sheet sized to fit.
+- **Assemblies:** a flat pattern of every sheet-metal part in one checkbox, or all of them in one labeled DXF.
+- **Export options** for STL, 3MF, AMF, Parasolid, IGES and STEP, read from your SolidWorks and set only while exporting.
+- **Build quantity**, `{rev}` and `{date}` in names, folder names per format, a CSV **export report** and a **zip** of
+  the files, ready for quoting, the shop floor or a vendor.
+- **Batch export** of several open documents or a folder of parts in one run.
 - Replace, skip or keep both when a file is already there; a progress bar and Stop; presets you can share.
 
 ## Requirements

@@ -6,10 +6,102 @@
 
 use serde_json::Value;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
-use tauri::State;
+use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WindowEvent};
 
 struct Inbox(Arc<Mutex<mpsc::Receiver<Value>>>);
+
+/// Where the window was, and how big, the last time it was neither minimized nor maximized, and whether it was
+/// maximized. Saved when the window closes and put back when it opens.
+#[derive(Clone, Copy)]
+struct Placement {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+struct LastPlacement(Mutex<Option<Placement>>);
+
+fn placement_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("AutoExport").join("window.json"))
+}
+
+fn load_placement() -> Option<Placement> {
+    let text = std::fs::read_to_string(placement_file()?).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let number = |name: &str| value.get(name).and_then(Value::as_i64);
+    let width = number("width")?;
+    let height = number("height")?;
+    if width < 200 || height < 150 || width > 20000 || height > 20000 {
+        return None;
+    }
+    Some(Placement {
+        x: number("x")? as i32,
+        y: number("y")? as i32,
+        width: width as u32,
+        height: height as u32,
+        maximized: value.get("maximized").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn save_placement(placement: Option<Placement>) {
+    let (Some(placement), Some(file)) = (placement, placement_file()) else { return };
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let value = serde_json::json!({
+        "x": placement.x, "y": placement.y, "width": placement.width, "height": placement.height, "maximized": placement.maximized
+    });
+    let _ = std::fs::write(file, value.to_string());
+}
+
+/// Notes where the window is after it moves or is resized. A minimized window keeps its last place; a maximized one
+/// keeps its last normal size and place, and is marked maximized.
+fn note_placement<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let state = window.state::<LastPlacement>();
+    let Ok(mut last) = state.0.lock() else { return };
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    if window.is_maximized().unwrap_or(false) {
+        if let Some(placement) = last.as_mut() {
+            placement.maximized = true;
+        }
+        return;
+    }
+    if let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        *last = Some(Placement { x: position.x, y: position.y, width: size.width, height: size.height, maximized: false });
+    }
+}
+
+fn save_last<R: tauri::Runtime, M: Manager<R>>(manager: &M) {
+    let state = manager.state::<LastPlacement>();
+    let last = state.0.lock().ok().and_then(|last| *last);
+    save_placement(last);
+}
+
+/// Whether the window's title bar would be on one of the screens, so a window last seen on a monitor that's gone
+/// doesn't open out of reach.
+fn on_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, placement: &Placement) -> bool {
+    let (x, y) = (placement.x + 60, placement.y + 12);
+    window.available_monitors().map_or(false, |monitors| {
+        monitors.iter().any(|monitor| {
+            let (position, size) = (monitor.position(), monitor.size());
+            x >= position.x && y >= position.y && x < position.x + size.width as i32 && y < position.y + size.height as i32
+        })
+    })
+}
+
+// The window isn't made an owned window of SolidWorks: an owner in another process ties the two programs' input and
+// focus together, which can keep SolidWorks from activating documents during exports (flat-pattern DXF export failed
+// while it was owned). "Keep this window on top" uses the window's own always-on-top instead.
+#[tauri::command]
+fn set_on_top(window: tauri::WebviewWindow, on: bool) {
+    let _ = window.set_always_on_top(on);
+}
 
 #[tauri::command]
 fn read_settings(input: State<'_, Value>) -> Value {
@@ -40,6 +132,7 @@ async fn next_message(inbox: State<'_, Inbox>) -> Result<Option<Value>, String> 
 
 #[tauri::command]
 fn cancel(app: tauri::AppHandle) {
+    save_last(&app);
     app.exit(0);
 }
 
@@ -79,10 +172,44 @@ fn run() -> Result<(), String> {
         }
     });
 
-    tauri::Builder::default()
+    let on_top = input.pointer("/settings/KeepOnTop").and_then(Value::as_bool).unwrap_or(true);
+    let app = tauri::Builder::default()
         .manage(input)
         .manage(Inbox(Arc::new(Mutex::new(receiver))))
-        .invoke_handler(tauri::generate_handler![read_settings, send_to_host, next_message, cancel])
-        .run(tauri::generate_context!())
-        .map_err(|error| format!("The Auto Export window could not open: {error}"))
+        .manage(LastPlacement(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![read_settings, send_to_host, next_message, cancel, set_on_top])
+        .setup(move |app| {
+            // The window starts hidden (tauri.conf.json), is put where it was last time, and then shown.
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(placement) = load_placement() {
+                    if on_screen(&window, &placement) {
+                        let _ = window.set_size(PhysicalSize::new(placement.width, placement.height));
+                        let _ = window.set_position(PhysicalPosition::new(placement.x, placement.y));
+                        if let Ok(mut last) = app.state::<LastPlacement>().0.lock() {
+                            *last = Some(placement);
+                        }
+                    }
+                    if placement.maximized {
+                        let _ = window.maximize();
+                    }
+                }
+                let _ = window.set_always_on_top(on_top);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => note_placement(window),
+            WindowEvent::CloseRequested { .. } => save_last(window),
+            _ => {}
+        })
+        .build(tauri::generate_context!())
+        .map_err(|error| format!("The Auto Export window could not open: {error}"))?;
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            save_last(handle);
+        }
+    });
+    Ok(())
 }

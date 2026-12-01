@@ -101,12 +101,29 @@ test("unknown fields stop the export and say why", async () => {
     assert.equal(app.$("#status").textContent, "");
 });
 
-test("two files with one name get the configuration added, then a number", async () => {
+test("files that would share a name each get their configuration added, then a number", async () => {
     const rows = [row("Frame", {kind: "assembly", top: true}), row("Leg", {configuration: "Short"}), row("Leg", {configuration: "Long"}),
-        row("Leg", {configuration: "Long", key: "other|Long"})];
+        row("Leg", {configuration: "Long", key: "other|Long"}), row("Foot", {key: "foot-a|Default"}), row("Foot", {key: "foot-b|Default"})];
     const app = await openWindow({scan: scanOf(rows)});
     const files = app.$$("#rows tr").slice(1).map(tr => tr.cells[6].textContent);
-    assert.deepEqual(files, ["Leg.step", "Leg_Long.step", "Leg (2).step"]);
+    // Both configurations are named, not just the second; the same configuration twice gets a number; so do two
+    // files with nothing else to tell them apart.
+    assert.deepEqual(files, ["Leg_Short.step", "Leg_Long.step", "Leg_Long (2).step", "Foot.step", "Foot (2).step"]);
+});
+
+test("Select all leaves out bodies with nothing to export", async () => {
+    const app = await openWindow({scan: scanOf(multibody())});
+    app.$("#select-all").checked = false;
+    app.fire(app.$("#select-all"), "change");
+    app.$("#select-all").checked = true;
+    app.fire(app.$("#select-all"), "change");
+    // The sheet-metal bodies have DXF; the weldment's bodies have no formats to start with.
+    assert.equal(app.checked("Sidein Enclosure"), true);
+    assert.equal(app.checked("TUBE 2 X 2 X 0.25 <1>in Base"), false);
+    assert.equal(app.checked("Base"), true);
+    // Everything that can be exported is checked, so the heading's box is fully checked.
+    assert.equal(app.$("#select-all").checked, true);
+    assert.equal(app.$("#select-all").indeterminate, false);
 });
 
 test("the folder must be known: unsaved documents and relative folders are caught", async () => {
@@ -226,6 +243,47 @@ test("presets store the export settings, and loading one puts them back", async 
     assert.equal(app.$("#preset-indicator").textContent, "Preset: Laser shop");
 });
 
+test("loading a preset that changes what the scan finds rescans when Settings closes", async () => {
+    const app = await openWindow({scan: scanOf(assembly()),
+        respond: message => message.Action === "presets" ? {type: "presets"} : message.Action === "refresh" ? scanOf(assembly()) : null});
+    app.$("#open-settings").click();
+    app.$('[data-settings-tab="presets"]').click();
+    // Store a preset without sub-assemblies, then put the setting back by hand.
+    app.toggle(app.$("#include-subassemblies"), false);
+    app.type(app.$("#preset-name"), "Parts only");
+    app.$("#preset-store").click();
+    await app.tick();
+    app.toggle(app.$("#include-subassemblies"), true);
+    app.$("#close-settings").click();
+    await app.tick();
+    const before = app.sent.filter(message => message.Action === "refresh").length;
+
+    // A preset that only changes formats doesn't rescan; this one changes Include sub-assemblies, so it does.
+    app.$("#open-settings").click();
+    app.select(app.$("#preset-list"), "Parts only");
+    app.$("#preset-load").click();
+    await app.tick();
+    app.$("#close-settings").click();
+    await app.tick();
+    const refreshes = app.sent.filter(message => message.Action === "refresh");
+    assert.equal(refreshes.length, before + 1);
+    assert.equal(refreshes.at(-1).Settings.IncludeSubassemblies, false);
+});
+
+test("a change redraws only the rows it changes", async () => {
+    const app = await openWindow({scan: scanOf(assembly())});
+    const bolt = app.row("Bolt"), panel = app.row("Panel");
+    app.check("Bracket", false);
+    // Bracket's line was built again; the others are the same elements as before.
+    assert.equal(app.row("Bolt"), bolt);
+    assert.equal(app.row("Panel"), panel);
+    assert.equal(app.row("Bracket").classList.contains("unchecked"), true);
+    // A format change for every part rebuilds those lines.
+    app.setDefault("part", "stl", true);
+    assert.notEqual(app.row("Bolt"), bolt);
+    assert.equal(app.formats("Bolt"), "STEP, STL");
+});
+
 test("the add-in can suggest switching documents, and a closed document empties the list", async () => {
     const other = scanOf([row("Cover", {top: true})]);
     const app = await openWindow({scan: scanOf([row("Plate", {top: true})]),
@@ -256,7 +314,7 @@ test("Every configuration is offered for parts only and rescans when changed", a
     await app.tick();
     assert.equal(app.last("refresh").Settings.AllConfigurations, true);
     assert.deepEqual(app.names(), ["Plate", "Plate"]);
-    assert.deepEqual(app.$$("#rows tr").map(tr => tr.cells[6].textContent), ["Plate.step", "Plate_Thin.step"]);
+    assert.deepEqual(app.$$("#rows tr").map(tr => tr.cells[6].textContent), ["Plate_Default.step", "Plate_Thin.step"]);
 
     const asm = await openWindow({scan: scanOf(assembly())});
     assert.equal(asm.$("#all-configurations-option").hidden, true);
@@ -662,13 +720,13 @@ test("Each component puts a 3D format on an assembly's parts and sub-assemblies;
     let exportRequest;
     const app = await openWindow({scan: scanOf(nested()), respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
     app.openFormats("Frame");
-    // 3D only: an assembly has no flat patterns of its own.
-    assert.equal(app.$('#format-menu input[data-each="dxf"]'), null);
+    // Flat patterns too, as it holds a sheet-metal part (see the next test); here, 3D.
+    assert.ok(app.$('#format-menu input[data-each="dxf"]'));
     assert.ok(app.$('#format-menu input[data-each="step"]'));
     assert.match(app.$("#format-menu-note").textContent, /4 components/);
     app.window.document.body.click();
     // To start with everything has STEP, so Each component STEP shows as on.
-    assert.equal(app.formats("Frame"), "STEP · components: STEP");
+    assert.equal(app.formats("Frame"), "STEP · components: STEP, DXF");
 
     // Parasolid for every component, at every level; the Toolbox bolt, unchecked by Settings, is left alone.
     app.setEach("Frame", "x_t", true);
@@ -708,5 +766,290 @@ test("Each component puts a 3D format on an assembly's parts and sub-assemblies;
     app.$("#format-menu-defaults").click();
     assert.equal(app.checked("Leg"), true);
     assert.deepEqual(app.files("Leg"), ["Leg.step"]);
-    assert.equal(app.formats("Frame"), "STEP · components: STEP");
+    assert.equal(app.formats("Frame"), "STEP · components: STEP, DXF");
+});
+
+test("a drawing SolidWorks couldn't check is flagged with why", async () => {
+    const scan = withDrawings();
+    scan.drawings[1].problem = "SolidWorks couldn't say which model this drawing shows.";
+    const app = await openWindow({scan});
+    const flag = app.row("Bracketof Bracket").querySelector(".flag.warning");
+    assert.ok(flag);
+    assert.match(flag.title, /couldn't say which model/);
+    assert.equal(app.row("Frameof Frame").querySelector(".flag.warning"), null);
+});
+
+test("{rev} and {date} fill in the revision and today's date", async () => {
+    const app = await openWindow({scan: scanOf([row("Bracket", {top: true, properties: {Revision: "C"}})])});
+    app.type(app.$("#name-template"), "{name} rev {rev} {date}");
+    const now = new Date();
+    const date = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+    assert.deepEqual(app.files("Bracket"), ["Bracket rev C " + date + ".step"]);
+    assert.equal(app.$("#name-template").classList.contains("invalid"), false);
+    // No revision: the field and its separator drop out.
+    const other = await openWindow({scan: scanOf([row("Plate", {top: true})])});
+    other.type(other.$("#name-template"), "{name}_{rev}");
+    assert.deepEqual(other.files("Plate"), ["Plate.step"]);
+});
+
+test("each format's folder can be renamed in Settings", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+        if (message.Action === "export") { exportRequest = message; return {type: "exported", ok: true, message: "Done.", folder: "", results: []}; }
+        return message.Action === "save" ? {type: "saved"} : null;
+    }});
+    app.$("#open-settings").click();
+    app.type(app.$('[data-folder-key="step"]'), "3D models");
+    app.type(app.$('[data-folder-key="flat:dxf"]'), "Laser");
+    assert.equal(app.$('[data-folder-key="flat:dwg"]').placeholder, "DWG");
+    app.$("#close-settings").click();
+    app.$("#export").click();
+    await app.tick();
+    const folders = new Set(exportRequest.Outputs.map(output => output.File.split("\\").slice(0, -1).join("\\")));
+    assert.ok(folders.has("C:\\Jobs\\Exports\\3D models"));
+    assert.ok(folders.has("C:\\Jobs\\Exports\\Laser"));
+    assert.ok(![...folders].some(folder => folder.endsWith("\\STEP") || folder.endsWith("\\DXF")));
+    assert.deepEqual(exportRequest.Settings.FormatFolders, {step: "3D models", "flat:dxf": "Laser"});
+    // Blank puts the usual name back.
+    app.$("#open-settings").click();
+    app.type(app.$('[data-folder-key="step"]'), "");
+    app.$("#save").click();
+    await app.tick();
+    assert.deepEqual(app.last("save").Settings.FormatFolders, {"flat:dxf": "Laser"});
+});
+
+test("the build quantity multiplies every quantity, and goes to the add-in", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
+    app.type(app.$("#flat-template"), "{name} x{qty}");
+    app.type(app.$("#build-quantity"), "5");
+    assert.equal(app.row("Bracket").cells[4].textContent, "20");
+    // Rows whose file names don't show it are redrawn too.
+    assert.equal(app.row("Frame").cells[4].textContent, "5");
+    assert.equal(app.row("Bolt").cells[4].textContent, "60");
+    assert.deepEqual(app.files("Bracket").slice(1), ["Bracket x20.dxf"]);
+    // Out of range is ignored.
+    app.type(app.$("#build-quantity"), "0");
+    assert.equal(app.row("Bracket").cells[4].textContent, "20");
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(exportRequest.BuildQuantity, 5);
+    assert.equal(exportRequest.Report, null);
+});
+
+test("with the report on, each file's details go with the export", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(assembly()), settings: {ExportReport: true},
+        respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(exportRequest.Report.length, exportRequest.Outputs.length);
+    const index = exportRequest.Outputs.findIndex(output => output.Kind === "flat" && output.Row.includes("bracket"));
+    // Kind, Format, Part, Configuration, Item, Description, Quantity, Material, Thickness, Length, Width
+    assert.deepEqual(exportRequest.Report[index].slice(0, 9), ["Flat pattern", "DXF", "Bracket", "Default", "Cut-List-Item1", "", "4", "AISI 304", "0.06"]);
+    const step = exportRequest.Outputs.findIndex(output => output.Kind === "model" && output.Row.includes("bracket"));
+    assert.deepEqual(exportRequest.Report[step].slice(0, 3), ["3D", "STEP", "Bracket"]);
+});
+
+test("3D format options start at SolidWorks' setting, and a choice is saved by key", async () => {
+    const app = await openWindow({scan: scanOf([row("Plate", {top: true})]), respond: message => message.Action === "save" ? {type: "saved"} : null});
+    app.$("#open-settings").click();
+    const units = app.$('[data-format-option="stl.units"]');
+    assert.equal(units.value, "");
+    assert.deepEqual([...units.options].map(option => option.textContent), ["SolidWorks' setting", "Millimeters", "Inches"]);
+    assert.match(app.$("#format-options").textContent, /Parasolid/);
+    assert.match(app.$("#format-options").textContent, /Older programs/);
+    app.select(units, "3");
+    app.$("#save").click();
+    await app.tick();
+    assert.deepEqual(app.last("save").Settings.FormatOptions, {"stl.units": 3});
+    app.select(units, "");
+    app.$("#save").click();
+    await app.tick();
+    assert.deepEqual(app.last("save").Settings.FormatOptions, {});
+    assert.equal(app.$("#format-options-none").hidden, true);
+});
+
+// An assembly with sheet metal: a single-pattern part, and a multibody part with two sheet-metal bodies.
+const sheetAssembly = () => {
+    const frame = row("Frame", {kind: "assembly", top: true});
+    return [frame,
+        row("Bracket", {quantity: 4, within: [frame.key], material: "AISI 304", flats: [flat("Cut-List-Item1", "0.06")], sheetBodies: 1}),
+        row("Enclosure", {quantity: 2, within: [frame.key], flats: [flat("Side", "0.06"), flat("Top", "0.12")], bodies: [
+            body("Side", {sheet: true}), body("Top", {sheet: true})]}),
+        row("Bolt", {quantity: 12, toolbox: true, within: [frame.key], flats: [flat("", "0.06")]}),
+        row("Leg", {quantity: 4, within: [frame.key]})];
+};
+
+test("an assembly's flat patterns: Each component and one DXF of every sheet-metal part", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(sheetAssembly()), respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
+    app.openFormats("Frame");
+    assert.ok(app.$('#format-menu input[data-each="dxf"]'));
+    assert.ok(app.$('#format-menu input[data-format="dxfall"]'));
+    // DWG can't be one file across parts.
+    assert.equal(app.$('#format-menu input[data-format="dwgall"]'), null);
+    app.window.document.body.click();
+    // To start with, the parts' flat patterns are DXF (the Toolbox bolt is left out), so Each component DXF is on.
+    assert.equal(app.formats("Frame"), "STEP \u00B7 components: STEP, DXF");
+
+    // DWG for each: the single-pattern part gets DWG, the multibody one through its bodies.
+    app.setEach("Frame", "dwg", true);
+    assert.deepEqual(app.files("Bracket"), ["Bracket.step", "Bracket.dxf", "Bracket.dwg"]);
+    assert.deepEqual(app.files("Sidein Enclosure"), ["Enclosure_Side.dxf", "Enclosure_Side.dwg"]);
+    assert.equal(app.formats("Bolt"), "STEP, DXF");
+    app.setEach("Frame", "dwg", false);
+    assert.deepEqual(app.files("Topin Enclosure"), ["Enclosure_Top.dxf"]);
+
+    // One DXF of them all, named by the flat-pattern template with every piece counted.
+    app.setFormat("Frame", "dxfall", true);
+    app.type(app.$("#flat-template"), "{name} all x{qty}");
+    assert.deepEqual(app.files("Frame"), ["Frame.step", "Frame all x8.dxf"]);
+    app.$("#export").click();
+    await app.tick();
+    const all = exportRequest.Outputs.find(output => output.Kind === "asmflats");
+    assert.equal(all.Format, "dxf");
+    assert.equal(all.File, "C:\\Jobs\\Exports\\DXF\\Frame all x8.dxf");
+    assert.deepEqual(all.Item.split("\n"), ["c:\\jobs\\bracket.sldprt|Default", "c:\\jobs\\enclosure.sldprt|Default"]);
+});
+
+test("a flat-pattern drawing: one per flat pattern, or a part's all on one sheet", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(multibody()), respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
+    app.openFormats("Enclosure");
+    assert.ok(app.$('#format-menu input[data-each="drw"]'));
+    assert.ok(app.$('#format-menu input[data-format="drwall"]'));
+    app.window.document.body.click();
+    app.setEach("Enclosure", "drw", true);
+    app.setFormat("Enclosure", "drwall", true);
+    assert.deepEqual(app.files("Sidein Enclosure"), ["Enclosure_Side.dxf", "Enclosure_Side.slddrw"]);
+    assert.equal(app.formats("Enclosure"), "STEP, Drawing (1 file) \u00B7 bodies: DXF, Drawing");
+    app.$("#export").click();
+    await app.tick();
+    const drawings = exportRequest.Outputs.filter(output => output.Format === "drw");
+    assert.deepEqual(drawings.map(output => [output.Kind, output.Item, output.File]), [
+        ["flats", "", "C:\\Jobs\\Exports\\Flat pattern drawings\\Enclosure.slddrw"],
+        ["flat", "Side", "C:\\Jobs\\Exports\\Flat pattern drawings\\Enclosure_Side.slddrw"],
+        ["flat", "Top", "C:\\Jobs\\Exports\\Flat pattern drawings\\Enclosure_Top.slddrw"]]);
+});
+
+test("a batch scans and exports each document with the Settings defaults, and closes the files it opened", async () => {
+    const plate = scanOf([row("Plate", {top: true})]);
+    const cover = scanOf([row("Cover", {top: true, flats: [flat("", "0.06")], sheetBodies: 1})]);
+    const bracket = scanOf([row("Bracket", {top: true})]);
+    const exports = [];
+    const app = await openWindow({scan: plate, respond: message => {
+        if (message.Action === "browse") return {type: "folder", path: "C:\\Jobs\\Parts"};
+        if (message.Action === "listFolder") return {type: "files", folder: message.Folder, truncated: false, files: [
+            {path: "C:\\Jobs\\Parts\\Cover.SLDPRT", title: "Cover.SLDPRT", kind: "part"},
+            {path: "C:\\Jobs\\Parts\\Frame.SLDASM", title: "Frame.SLDASM", kind: "assembly"}]};
+        if (message.Action === "selectDocument") return bracket;
+        if (message.Action === "openFile") return message.Path.endsWith("Cover.SLDPRT") ? cover
+            : {type: "scan", ok: false, message: "SolidWorks couldn't open Frame.SLDASM.", document: "", rows: []};
+        if (message.Action === "export") {
+            exports.push(message);
+            return {type: "exported", ok: true, message: message.Outputs.length + " exported.", folder: "C:\\Jobs\\Exports", results: []};
+        }
+        if (message.Action === "closeFile") return {type: "done", message: ""};
+        return null;
+    }});
+    // A row choice in the window's own document isn't used by the batch.
+    app.setFormat("Plate", "stl", true);
+    app.push({type: "documents", push: true, documents: [{key: "C:\\Jobs\\Plate.SLDPRT", title: "Plate.SLDPRT", kind: "part"},
+        {key: "C:\\Jobs\\Bracket.SLDPRT", title: "Bracket.SLDPRT", kind: "part"}], document: "C:\\Jobs\\Plate.SLDPRT"});
+    await app.tick();
+    app.$("#open-batch").click();
+    assert.equal(app.$("#batch-panel").hidden, false);
+    const openBoxes = app.$$("#batch-open input");
+    assert.equal(openBoxes.length, 2);
+    openBoxes[1].checked = true;
+    app.fire(openBoxes[1], "change");
+    app.$("#batch-add-folder").click();
+    await app.tick();
+    await app.tick();
+    assert.equal(app.$$("#batch-files input").length, 2);
+    assert.equal(app.$("#batch-start").textContent, "Export 3 documents");
+    // Parts only: the assembly is left out.
+    app.toggle(app.$("#batch-assemblies"), false);
+    assert.equal(app.$("#batch-start").textContent, "Export 2 documents");
+    app.toggle(app.$("#batch-assemblies"), true);
+
+    app.$("#batch-start").click();
+    for (let i = 0; i < 30; i++) await app.tick();
+    assert.deepEqual(exports.map(request => request.Outputs.map(output => output.File.split("\\").pop())),
+        [["Bracket.step"], ["Cover.step", "Cover.dxf"]]);
+    const steps = app.sent.map(message => message.Action).filter(action => ["selectDocument", "openFile", "export", "closeFile"].includes(action));
+    assert.deepEqual(steps.slice(0, 7), ["selectDocument", "export", "openFile", "export", "closeFile", "openFile", "selectDocument"]);
+    assert.equal(app.last("closeFile").DocumentKey, "C:\\Jobs\\Cover.SLDPRT");
+    const progress = app.$$("#batch-progress li").map(li => li.className);
+    assert.deepEqual(progress, ["ok", "ok", "failed"]);
+    assert.match(app.$("#batch-progress").textContent, /couldn't open Frame/);
+    assert.match(app.$("#batch-status").textContent, /2 of 3 documents exported, 1 with problems/);
+    // Back to the window's own document at the end.
+    assert.equal(app.last("selectDocument").DocumentKey, "C:\\Jobs\\Plate.SLDPRT");
+});
+
+test("Keep this window on top is on to start with, and switches the window straight away", async () => {
+    const app = await openWindow({scan: scanOf([row("Plate", {top: true})]), respond: message => message.Action === "save" ? {type: "saved"} : null});
+    app.$("#open-settings").click();
+    app.$('[data-settings-tab="appearance"]').click();
+    assert.equal(app.$("#keep-on-top").checked, true);
+    app.toggle(app.$("#keep-on-top"), false);
+    assert.deepEqual(app.onTop, [false]);
+    app.$("#save").click();
+    await app.tick();
+    assert.equal(app.last("save").Settings.KeepOnTop, false);
+});
+
+// A weldment with a plate body given a flat pattern, and a one-body part that's a plate (Settings: plates on).
+const plates = () => [
+    row("Frame", {kind: "assembly", top: true}),
+    row("Base", {quantity: 2, material: "A500",
+        flats: [{item: "PLATE <2>", bodies: 2, plate: true, properties: {Description: "PLATE 0.5 X 6 X 6", Thickness: "0.500", "Bounding Box Length": "6.000", "Bounding Box Width": "6.000"}}],
+        bodies: [
+            body("TUBE 2 X 2 X 0.25 <1>", {bodies: 4, properties: {Description: "TUBE 2 X 2 X 0.25", LENGTH: "36"}}),
+            body("PLATE <2>", {bodies: 2, plate: true, properties: {Description: "PLATE 0.5 X 6 X 6"}})]}),
+    row("Gusset", {quantity: 4, flats: [{item: "Boss-Extrude1", bodies: 1, plate: true, properties: {Thickness: "0.250", "Bounding Box Length": "4.000", "Bounding Box Width": "3.000"}}]})
+];
+
+test("plates: a plate body gets a DXF like a sheet-metal body, with its thickness, and can have a drawing too", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(plates()), settings: {PlateFlats: true, FlatGrouping: "thickness"},
+        respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
+    assert.equal(app.checked("PLATE <2>in Base"), true);
+    // The part's only flat pattern, so {item} is left out of its name, as for sheet metal.
+    assert.deepEqual(app.files("PLATE <2>in Base"), ["Base.dxf"]);
+    assert.equal(app.checked("TUBE 2 X 2 X 0.25 <1>in Base"), false);
+    // A one-body plate part starts like a sheet-metal part: STEP and DXF, sorted by its thickness.
+    assert.deepEqual(app.files("Gusset"), ["Gusset.step", "Gusset.dxf"]);
+    app.openFormats("Gusset");
+    assert.ok(app.$('#format-menu input[data-format="dwg"]'));
+    assert.ok(app.$('#format-menu input[data-format="drw"]'));
+    app.window.document.body.click();
+    app.$("#export").click();
+    await app.tick();
+    const flats = exportRequest.Outputs.filter(output => output.Kind === "flat");
+    assert.deepEqual(flats.map(output => [output.Item, output.File]), [
+        ["PLATE <2>", "C:\\Jobs\\Exports\\DXF\\0.500\\Base.dxf"],
+        ["Boss-Extrude1", "C:\\Jobs\\Exports\\DXF\\0.250\\Gusset.dxf"]]);
+});
+
+test("Give plates a flat pattern is a setting that scans again", async () => {
+    const app = await openWindow({scan: scanOf(plates()), respond: message => message.Action === "refresh" ? scanOf(plates()) : null});
+    app.$("#open-settings").click();
+    assert.equal(app.$("#plate-flats").checked, false);
+    app.toggle(app.$("#plate-flats"), true);
+    app.$("#close-settings").click();
+    await app.tick();
+    const refresh = app.sent.filter(message => message.Action === "refresh").at(-1);
+    assert.equal(refresh.Settings.PlateFlats, true);
+});
+
+test("the window isn't kept on top while SolidWorks exports, and goes back on top after", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "export" ? {type: "done", message: "Done."} : null});
+    const before = app.onTop.length;
+    app.$("#export").click();
+    await app.tick();
+    await app.tick();
+    assert.deepEqual(app.onTop.slice(before), [false, true]);
 });

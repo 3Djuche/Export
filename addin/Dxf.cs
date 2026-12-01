@@ -172,6 +172,27 @@ namespace AutoExport
                 if (header.Raw[i].Code == 9 && header.Raw[i].Text == variable) { header.Raw[i + 1].Value = value; return; }
         }
 
+        // Sets a point variable ($EXTMIN, $EXTMAX) in the header, adding it if the header doesn't have it.
+        private static void SetHeaderPoint(Document document, string variable, double x, double y)
+        {
+            var header = document.Find("HEADER");
+            if (header == null) return;
+            int index = header.Raw.FindIndex(pair => pair.Code == 9 && pair.Text == variable);
+            if (index < 0)
+            {
+                header.Raw.Add(new Pair(9, variable));
+                header.Raw.Add(new Pair(10, Number(x)));
+                header.Raw.Add(new Pair(20, Number(y)));
+                header.Raw.Add(new Pair(30, "0.0"));
+                return;
+            }
+            for (int i = index + 1; i < header.Raw.Count && header.Raw[i].Code != 9; i++)
+            {
+                if (header.Raw[i].Code == 10) header.Raw[i].Value = Number(x);
+                else if (header.Raw[i].Code == 20) header.Raw[i].Value = Number(y);
+            }
+        }
+
         // AC1015 (R2000) and later carry line weights, handles and subclass markers.
         private static bool Modern(Document document)
         {
@@ -607,10 +628,101 @@ namespace AutoExport
         // Writes `output` from SolidWorks' two exports and returns notes on anything it couldn't do.
         internal static List<string> Finish(string withoutBends, string withBends, string output, BendStyle style, IList<BendLine> bends)
         {
-            var messages = new List<string>();
             var without = Read(withoutBends);
             var document = Read(withBends);
-            var added = Difference(without, document);
+            return FinishDocument(document, Difference(without, document), null, output, style, bends);
+        }
+
+        // Writes `output` from one export (with bend lines), finding the bend lines where the model's own bend lines
+        // (from the flat pattern's sketch, in meters) fall in the file. SolidWorks usually writes the flat pattern in
+        // its sketch's own coordinates, so that's tried first; otherwise every turn, flip and shift that puts each model
+        // bend line on the file's lines is tried, and it's used only when all of them pick out the same lines (and, when
+        // the bends differ, there's just one). Returns null when the bend lines can't be told apart for certain, so the
+        // caller exports twice and tells them apart with Finish instead. This saves one export of most flat patterns.
+        internal static List<string> FinishSingle(string withBends, string output, BendStyle style, IList<BendLine> bends)
+        {
+            if (bends == null || bends.Count == 0) return null;
+            var document = Read(withBends);
+            var lines = Entities(document).Where(placed => placed.Item.Type == "LINE").Select(placed => new {
+                Placed = placed,
+                Line = new[] { Parse(placed.Item.Get(10)), Parse(placed.Item.Get(20)), Parse(placed.Item.Get(11)), Parse(placed.Item.Get(21)) }
+            }).Where(entry => entry.Line.All(value => !Double.IsNaN(value)) && Length(entry.Line) > 0).ToList();
+            if (lines.Count == 0) return null;
+            var model = bends.Select(bend => new[] { bend.X1, bend.Y1, bend.X2, bend.Y2 }).ToList();
+            if (model.Any(line => line.Any(Double.IsNaN) || Length(line) <= 0)) return null;
+            string units = HeaderValue(document, "$INSUNITS");
+            double unitsPerMeter = units == "4" ? 1000 : units == "1" ? 39.37007874015748 : units == "6" ? 1 : units == "5" ? 100 : Double.NaN;
+            var scales = Double.IsNaN(unitsPerMeter) ? new[] { 1000, 39.37007874015748 } : new[] { unitsPerMeter };
+            var fileLines = lines.Select(entry => entry.Line).ToList();
+            double tolerance = Math.Max(Extent(fileLines) * 2e-4, 1e-6);
+
+            // The file lines on the model's bend lines under a placement, when every model bend line has one.
+            Func<Placement, List<int>> onBends = placement => {
+                var mapped = model.Select(line => {
+                    var a = placement.Map(line[0], line[1]);
+                    var b = placement.Map(line[2], line[3]);
+                    return new[] { a[0], a[1], b[0], b[1] };
+                }).ToList();
+                Func<double[], double[], bool> lies = (segment, on) =>
+                    Distance(segment[0], segment[1], on) <= tolerance && Distance(segment[2], segment[3], on) <= tolerance;
+                var found = Enumerable.Range(0, fileLines.Count).Where(i => mapped.Any(line => lies(fileLines[i], line))).ToList();
+                return mapped.All(line => found.Any(i => lies(fileLines[i], line))) ? found : null;
+            };
+            Func<Placement, List<int>, List<string>> finish = (placement, found) =>
+                FinishDocument(document, found.Select(i => lines[i].Placed).ToList(), placement, output, style, bends);
+
+            foreach (var scale in scales)
+            {
+                var straight = new Placement { Scale = scale, Cos = 1, Sin = 0, Flip = 1 };
+                var found = onBends(straight);
+                if (found != null) return finish(straight, found);
+            }
+
+            bool alike = bends.Select(bend => Math.Round(bend.Angle, 3) + "|" + Math.Round(bend.Radius, 7) + "|" + bend.Direction).Distinct().Count() == 1;
+            var longest = model.OrderByDescending(Length).First();
+            foreach (var scale in scales)
+            {
+                var placements = new List<Placement>();
+                List<int> chosen = null;
+                bool ambiguous = false;
+                foreach (var flip in new[] { 1.0, -1.0 })
+                {
+                    double modelAngle = Math.Atan2(longest[3] - longest[1], flip * (longest[2] - longest[0]));
+                    foreach (var line in fileLines)
+                    {
+                        if (Math.Abs(Length(line) - Length(longest) * scale) > tolerance && Length(line) > Length(longest) * scale) continue;
+                        double fileAngle = Math.Atan2(line[3] - line[1], line[2] - line[0]);
+                        foreach (var half in new[] { 0.0, Math.PI })
+                        {
+                            double turn = fileAngle - modelAngle + half;
+                            var trial = new Placement { Scale = scale, Cos = Math.Cos(turn), Sin = Math.Sin(turn), Flip = flip };
+                            foreach (var corner in new[] { trial.Map(longest[0], longest[1]), trial.Map(longest[2], longest[3]) })
+                                foreach (var end in new[] { new[] { line[0], line[1] }, new[] { line[2], line[3] } })
+                                {
+                                    var placement = new Placement { Scale = scale, Cos = trial.Cos, Sin = trial.Sin, Flip = flip,
+                                        X = end[0] - corner[0], Y = end[1] - corner[1] };
+                                    if (placements.Any(other => Same(other, placement, tolerance))) continue;
+                                    var found = onBends(placement);
+                                    if (found == null) continue;
+                                    placements.Add(placement);
+                                    if (chosen == null) chosen = found;
+                                    else if (!chosen.SequenceEqual(found)) ambiguous = true;
+                                }
+                        }
+                    }
+                }
+                if (chosen == null) continue;
+                if (ambiguous || (placements.Count > 1 && !alike)) return null;
+                return finish(placements[0], chosen);
+            }
+            return null;
+        }
+
+        // Restyles the bend lines (`added`) and adds the notes, then writes `output`. `known` is where the model's bend
+        // lines are in the file, when that's already known; otherwise it's worked out from the bend lines found.
+        private static List<string> FinishDocument(Document document, List<Placed> added, Placement known, string output, BendStyle style, IList<BendLine> bends)
+        {
+            var messages = new List<string>();
             if (added.Count == 0)
             {
                 messages.Add("SolidWorks wrote no bend lines.");
@@ -631,7 +743,8 @@ namespace AutoExport
                 .Where(line => line.All(value => !Double.IsNaN(value))).ToList();
 
             Placement placement = null;
-            if (style.Notes)
+            if (style.Notes && known != null) placement = known;
+            else if (style.Notes)
             {
                 if (bends == null || bends.Count == 0) messages.Add("No bend notes: SolidWorks didn't report this flat pattern's bends.");
                 else if (segments.Count == 0) messages.Add("No bend notes: the bend lines in the file aren't straight lines.");
@@ -734,7 +847,14 @@ namespace AutoExport
             bool labeled = labels != null && labels.Any(label => !String.IsNullOrWhiteSpace(label));
             double textHeight = Math.Max(largest * 0.025, gap * 0.2);
             double labelSpace = labeled ? textHeight * 2.5 : 0;
-            var offsets = Layout(boxes, gap, labelSpace);
+            // Each pattern gets a slot as wide as its label when the label is wider, centered on it, so labels can't
+            // run into each other.
+            var slots = boxes.Select((box, i) => {
+                if (box == null || !labeled || String.IsNullOrWhiteSpace(labels[i])) return box;
+                double half = Math.Max(box[2] - box[0], LabelWidth(labels[i].Trim(), textHeight)) / 2, middle = (box[0] + box[2]) / 2;
+                return new[] { middle - half, box[1], middle + half, box[3] };
+            }).ToList();
+            var offsets = Layout(slots, gap, labelSpace);
 
             var handles = new Handles(target);
             var entities = target.Find("ENTITIES").Items;
@@ -787,8 +907,21 @@ namespace AutoExport
                 }
             }
             if (boxes.Count(box => box == null) > 0) messages.Add((boxes.Count(box => box == null)) + " flat pattern file(s) were empty and left out.");
+            // The drawing's extents, which viewers use to fit it on screen when they open it, now that it holds every pattern.
+            var all = Box(target);
+            if (all != null)
+            {
+                SetHeaderPoint(target, "$EXTMIN", all[0], all[1]);
+                SetHeaderPoint(target, "$EXTMAX", all[2], all[3]);
+            }
             Write(target, output);
             return messages;
+        }
+
+        // About how wide a label is: the STANDARD style's characters are up to about as wide as they are tall.
+        internal static double LabelWidth(string text, double height)
+        {
+            return text.Length * height;
         }
 
         // Where each pattern goes: left to right in rows about as wide as the whole set is tall, top-aligned, with a
@@ -866,10 +999,23 @@ namespace AutoExport
                 minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
             };
             var items = document.Find("ENTITIES").Items;
+            // An old-style POLYLINE's vertices, with each one's bulge, until its SEQEND.
+            var vertices = new List<double[]>();
+            bool closedPolyline = false;
             foreach (var item in items)
             {
-                if (item.Type == "SEQEND" || item.Type == "HATCH") continue;
+                if (item.Type == "POLYLINE") { vertices.Clear(); closedPolyline = (ParseInt(item.Get(70)) & 1) != 0; }
+                if (item.Type == "SEQEND")
+                {
+                    AddBulges(vertices, closedPolyline, Sign(item, items), add);
+                    vertices.Clear();
+                    continue;
+                }
+                if (item.Type == "HATCH") continue;
                 double sign = Sign(item, items);
+                if (item.Type == "LWPOLYLINE") AddBulges(LightVertices(item), (ParseInt(item.Get(70)) & 1) != 0, sign, add);
+                if (item.Type == "VERTEX")
+                    vertices.Add(new[] { Parse(item.Get(10) ?? "NaN"), Parse(item.Get(20) ?? "NaN"), Parse(item.Get(42) ?? "0") });
                 double radius = item.Type == "CIRCLE" || item.Type == "ARC" ? Parse(item.Get(40) ?? "0") : 0;
                 if (item.Type == "ELLIPSE")
                 {
@@ -890,6 +1036,52 @@ namespace AutoExport
                 }
             }
             return minX == Double.MaxValue ? null : new[] { minX, minY, maxX, maxY };
+        }
+
+        private static int ParseInt(string text)
+        {
+            int value;
+            return Int32.TryParse((text ?? "").Trim(), NumberStyles.Integer, Invariant, out value) ? value : 0;
+        }
+
+        // A lightweight polyline's vertices in order: x, y and the bulge of the segment that starts there.
+        private static List<double[]> LightVertices(Item item)
+        {
+            var list = new List<double[]>();
+            foreach (var pair in item.Pairs)
+            {
+                if (pair.Code == 10) list.Add(new[] { Parse(pair.Text), Double.NaN, 0 });
+                else if (pair.Code == 20 && list.Count > 0) list[list.Count - 1][1] = Parse(pair.Text);
+                else if (pair.Code == 42 && list.Count > 0) list[list.Count - 1][2] = Parse(pair.Text);
+            }
+            return list;
+        }
+
+        // A polyline segment with a bulge is an arc that can reach past its two ends; points along each such arc are
+        // added to the extent. The bulge is the tangent of a quarter of the arc's angle, positive counterclockwise.
+        private static void AddBulges(List<double[]> vertices, bool closed, double sign, Action<double, double> add)
+        {
+            int count = vertices.Count;
+            for (int i = 0; i < count; i++)
+            {
+                if (i == count - 1 && !closed) break;
+                var a = vertices[i];
+                var b = vertices[(i + 1) % count];
+                double bulge = a[2];
+                if (Double.IsNaN(bulge) || Math.Abs(bulge) < 1e-12 || a.Take(2).Concat(b.Take(2)).Any(Double.IsNaN)) continue;
+                double dx = b[0] - a[0], dy = b[1] - a[1], chord = Math.Sqrt(dx * dx + dy * dy);
+                if (chord == 0) continue;
+                // The center, off the chord's midpoint to its left (right for a clockwise arc).
+                double offset = chord / 2 * (1 - bulge * bulge) / (2 * bulge);
+                double cx = (a[0] + b[0]) / 2 - dy / chord * offset, cy = (a[1] + b[1]) / 2 + dx / chord * offset;
+                double radius = Math.Sqrt((a[0] - cx) * (a[0] - cx) + (a[1] - cy) * (a[1] - cy));
+                double start = Math.Atan2(a[1] - cy, a[0] - cx), sweep = 4 * Math.Atan(bulge);
+                for (int step = 1; step < 32; step++)
+                {
+                    double angle = start + sweep * step / 32;
+                    add(sign * (cx + radius * Math.Cos(angle)), cy + radius * Math.Sin(angle));
+                }
+            }
         }
 
         // Adds the other file's layers, line types and text styles that the target doesn't have yet.

@@ -41,7 +41,7 @@ SolidCompression=yes
 ; Upgrading while SolidWorks has the add-in loaded: offer to close it rather than fail on a locked file.
 CloseApplications=yes
 RestartApplications=no
-; The "load when SolidWorks starts" choice is a per-user SolidWorks setting.
+; The "load when SolidWorks starts" choice is a per-user SolidWorks setting, written for the user who ran setup ([Run]).
 UsedUserAreasWarning=no
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
@@ -61,15 +61,15 @@ Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\ICON-CREDITS.md"; DestDir: "{app}"; Flags: ignoreversion
 
-[Registry]
-; Loads the add-in at SolidWorks start-up, the same as checking Start Up in Tools > Add-Ins.
-Root: HKCU; Subkey: "Software\SolidWorks\AddInsStartup\{#AddInGuid}"; ValueType: dword; ValueName: ""; ValueData: 1; Tasks: startup; Flags: uninsdeletekey
-
 [Icons]
 Name: "{group}\Auto Export user guide"; Filename: "{#GuideUrl}"
 Name: "{group}\Uninstall Auto Export"; Filename: "{uninstallexe}"
 
 [Run]
+; Loads the add-in at SolidWorks start-up, the same as checking Start Up in Tools > Add-Ins. It's a per-user setting, and
+; setup runs as an administrator, which can be a different Windows account from the one that uses SolidWorks; so it's
+; written by reg.exe run as the user who started setup, into their own registry.
+Filename: "{sys}\reg.exe"; Parameters: "add ""HKCU\Software\SolidWorks\AddInsStartup\{#AddInGuid}"" /ve /t REG_DWORD /d 1 /f"; Flags: runasoriginaluser runhidden waituntilterminated; Tasks: startup
 Filename: "{#GuideUrl}"; Description: "Open the user guide"; Flags: postinstall shellexec skipifsilent unchecked nowait
 
 [Messages]

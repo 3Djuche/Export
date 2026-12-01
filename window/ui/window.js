@@ -1,5 +1,15 @@
 const invoke = window.__TAURI__.core.invoke;
-const $ = selector => document.querySelector(selector);
+// "#id" lookups are kept: those elements are part of the page and never replaced.
+const byId = new Map();
+const $ = selector => {
+    if (!/^#[\w-]+$/.test(selector)) return document.querySelector(selector);
+    let element = byId.get(selector);
+    if (!element || !element.isConnected) {
+        element = document.querySelector(selector);
+        if (element) byId.set(selector, element);
+    }
+    return element;
+};
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -23,20 +33,24 @@ let lastFolder = "";          // where the last export wrote, for Open folder
 const previews = new Map();   // row key -> {image (PNG data URL or ""), and for bodies the mesh for the viewer}
 const previewsAsked = new Set();
 let results = new Map();      // lower-cased file path -> {status, file, message} from the last export
-let planned = {outputs: [], errors: []};
+let planned = {outputs: [], errors: [], byRow: new Map()};
+// Worked out once per scan, since the rows don't change between scans: each part's body rows, and each assembly's
+// components (its parts and sub-assemblies at every level).
+let bodyIndex = new Map();
+let componentIndex = new Map();
 
 // Settings a preset keeps: everything except the window's look.
 const presetKeys = ["AssemblyFormats", "PartFormats", "SheetFormats", "BodyFormats", "NameTemplate", "FlatNameTemplate", "BodyNameTemplate", "OutputLocation", "OutputFolder", "Subfolder",
     "FolderPerFormat", "FlatGrouping", "Conflict", "StepAP", "DxfVersion", "FlatOptions", "UncheckToolbox", "UncheckExcluded",
     "IncludeSubassemblies", "AllConfigurations", "OpenFolder", "DrawingFormats", "DrawingNameTemplate", "FindOtherDrawings", "LabelCombined", "BendStyling", "BendLayer", "BendColor", "BendLinetype", "BendLineweight",
-    "BendNotes", "BendNoteHeight", "BendNoteFormat"];
+    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats"];
 
 // ---------------------------------------------------------------------------------------------------------------
 // File names
 // ---------------------------------------------------------------------------------------------------------------
 
 const invalidCharacters = /[<>:"/\\|?*\u0000-\u001f]/g;
-const commonFields = ["name", "config", "qty", "material", "description"];
+const commonFields = ["name", "config", "qty", "material", "description", "rev", "date"];
 const flatFields = ["item", "thickness", "length", "width"];
 
 // A value as it may appear in a file name: Windows' forbidden characters become "_".
@@ -51,18 +65,38 @@ function property(map, name) {
     return key === undefined ? "" : String(map[key] ?? "");
 }
 
+// How many of the scanned assembly are being built (the Build field); every quantity is multiplied by it.
+let buildQuantity = 1;
+const built = quantity => (Number(quantity) || 1) * buildQuantity;
+
+// Today's date as 2026-11-22, for {date}.
+function today() {
+    const now = new Date();
+    return now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+}
+
+// The revision: the Revision property (or Rev), from the most specific place that has it.
+function revision(...maps) {
+    for (const map of maps) {
+        const value = property(map, "Revision") || property(map, "Rev");
+        if (value) return value;
+    }
+    return "";
+}
+
 // The values a template can use for a row, a body row, or one of a part's flat patterns. A drawing has its own
 // name and its model's configuration, quantity, material and Description.
 function fieldValues(row, flat) {
     if (row.kind === "drawing") {
         const model = row.model;
-        return {name: row.name, config: model?.configuration ?? "", qty: String(model?.quantity ?? 1), material: model?.material ?? "",
-            description: property(model?.properties, "Description")};
+        return {name: row.name, config: model?.configuration ?? "", qty: String(built(model?.quantity ?? 1)), material: model?.material ?? "",
+            description: property(model?.properties, "Description"), rev: revision(row.properties, model?.properties), date: today()};
     }
     if (row.kind === "body") {
         const own = row.properties;
         return {
-            name: row.name, config: row.configuration, qty: String(row.quantity), material: row.material ?? "", item: row.item,
+            name: row.name, config: row.configuration, qty: String(built(row.quantity)), material: row.material ?? "", item: row.item,
+            rev: revision(own, row.parent.properties), date: today(),
             description: property(own, "Description") || property(row.parent.properties, "Description"),
             thickness: property(own, "Sheet Metal Thickness") || property(own, "Thickness"),
             length: property(own, "Length") || property(own, "Bounding Box Length"),
@@ -70,17 +104,18 @@ function fieldValues(row, flat) {
         };
     }
     const values = {
-        name: row.name, config: row.configuration, qty: String(row.quantity ?? 1), material: row.material ?? "",
-        description: property(row.properties, "Description")
+        name: row.name, config: row.configuration, qty: String(built(row.quantity ?? 1)), material: row.material ?? "",
+        description: property(row.properties, "Description"), rev: revision(row.properties), date: today()
     };
     if (flat) {
         values.item = (row.flats?.length ?? 0) > 1 ? flat.item : "";
-        values.thickness = property(flat.properties, "Sheet Metal Thickness");
+        values.thickness = property(flat.properties, "Sheet Metal Thickness") || property(flat.properties, "Thickness");
         values.length = property(flat.properties, "Bounding Box Length");
         values.width = property(flat.properties, "Bounding Box Width");
         values.material = property(flat.properties, "Material") || values.material;
         values.description = property(flat.properties, "Description") || values.description;
-        values.qty = String((flat.bodies || 1) * (row.quantity ?? 1));
+        values.qty = String(built((flat.bodies || 1) * (row.quantity ?? 1)));
+        values.rev = revision(flat.properties, row.properties);
     }
     return values;
 }
@@ -159,6 +194,13 @@ function exportRoot() {
     return {folder: joinPath(base, cleanSubfolder(settings.Subfolder))};
 }
 
+// The folder a format goes in when each format has its own: the name chosen in Settings, or the usual one. Keys are
+// a 3D format's own ("step"), "flat:dxf" for flat patterns and "drawing:pdf" for drawings.
+function formatFolder(key, usual) {
+    const chosen = String(settings.FormatFolders?.[key] ?? "").replace(invalidCharacters, "_").trim().replace(/[ .]+$/, "");
+    return chosen && chosen !== "." && chosen !== ".." ? chosen : usual;
+}
+
 function flatFolder(row, flat) {
     if (settings.FlatGrouping === "none") return "";
     const values = fieldValues(row, flat);
@@ -178,7 +220,7 @@ const kinds = [
     {key: "sheet", name: "Sheet-metal parts", setting: "SheetFormats", flats: true},
     {key: "body", name: "Bodies", setting: "BodyFormats", flats: true}
 ];
-const shortNames = {x_t: "x_t", x_b: "x_b", sat: "SAT", wrl: "VRML", "3dxml": "3D XML", dxfall: "DXF (1 file)", dwgall: "DWG (1 file)"};
+const shortNames = {x_t: "x_t", x_b: "x_b", sat: "SAT", wrl: "VRML", "3dxml": "3D XML", dxfall: "DXF (1 file)", dwgall: "DWG (1 file)", drw: "Drawing", drwall: "Drawing (1 file)"};
 const shortName = key => shortNames[key] ?? [...input.formats, ...input.flatFormats, ...input.drawingFormats].find(format => format.key === key)?.name ?? key;
 // Drawings have formats of their own (PDF, DXF, DWG, eDrawings), so their defaults are set apart from the table.
 const drawingKind = {key: "drawing", name: "Drawings", setting: "DrawingFormats"};
@@ -190,10 +232,17 @@ function kindOf(row) {
     return row.flats?.length ? "sheet" : "part";
 }
 
-// Whether the row has a flat pattern to write: a sheet-metal part, or a sheet-metal body of one.
+// Whether the row has a flat pattern to write: a sheet-metal part, or a sheet-metal body of one. A plate (a flat body
+// of one thickness that isn't sheet metal) has one too when Settings asks for plates: the outline of its face.
 function hasFlat(row) {
-    if (row.kind === "body") return row.sheet && Boolean(row.parent.flats?.some(flat => flat.item === row.item));
+    if (row.kind === "body") return (row.sheet || row.plate) && Boolean(row.parent.flats?.some(flat => flat.item === row.item));
     return row.kind === "part" && (row.flats?.length ?? 0) > 0;
+}
+
+// Whether every flat pattern the row has is a plate's.
+function onlyPlates(row) {
+    if (row.kind === "body") return Boolean(row.plate);
+    return (row.flats?.length ?? 0) > 0 && row.flats.every(flat => flat.plate);
 }
 
 // Whether the row can have all its flat patterns in one file: a part with more than one.
@@ -204,15 +253,40 @@ function canCombine(row) {
 // A part with more than one body is listed with its bodies under it. Its own formats are whole-part files (one
 // STEP of the part, one DXF or DWG of all its flat patterns); one file per body comes from its body rows.
 function multibody(row) {
-    return row.kind === "part" && rows.some(other => other.parent === row);
+    return row.kind === "part" && (bodyIndex.get(row)?.length ?? 0) > 0;
 }
+
+// An assembly's sheet-metal parts, at every level, that it can export flat patterns of (Toolbox and excluded parts
+// only when Settings starts them checked).
+function sheetComponents(row) {
+    return componentsOf(row).filter(member => member.kind === "part" && (member.flats?.length ?? 0) > 0 && defaultChecked(member));
+}
+
+// Formats an assembly can have for all its sheet-metal parts in one file: DXF only (SolidWorks lays out a DWG
+// only within one part).
+const assemblyCombined = format => format.combined && format.base === "dxf";
 
 // The format keys a row can be exported in, in the order they're listed.
 function formatsFor(row) {
     if (row.kind === "drawing") return input.drawingFormats.map(format => format.key);
+    if (row.kind === "assembly")
+        return [...input.formats.map(format => format.key),
+            ...(sheetComponents(row).length ? input.flatFormats.filter(assemblyCombined).map(format => format.key) : [])];
     const flats = !hasFlat(row) ? [] : multibody(row) ? input.flatFormats.filter(format => format.combined && canCombine(row))
         : input.flatFormats.filter(format => !format.combined || canCombine(row));
     return [...input.formats.map(format => format.key), ...flats.map(format => format.key)];
+}
+
+// The single-file flat format a combined one is made of (DXF for "DXF, all in one").
+function flatBase(format) {
+    return input.flatFormats.find(candidate => !candidate.combined && candidate.key === format.base) ?? format;
+}
+
+// An assembly's sheet-metal parts' flat patterns as one: what they share, "Mixed" where they differ, and every piece.
+function assemblyFlat(parts) {
+    const flats = parts.flatMap(part => (part.flats ?? []).map(flat => ({...flat, properties: {Material: part.material, ...flat.properties},
+        bodies: (flat.bodies || 1) * (part.quantity ?? 1)})));
+    return combinedFlat({flats});
 }
 
 // A part's flat patterns as one, for naming and filing its combined file: what they share, "Mixed" where they differ.
@@ -221,7 +295,7 @@ function combinedFlat(row) {
     const properties = {};
     for (const [name, value] of Object.entries(flats[0]?.properties ?? {}))
         if (flats.every(flat => property(flat.properties, name) === value)) properties[name] = value;
-    for (const name of ["Sheet Metal Thickness", "Material"])
+    for (const name of ["Sheet Metal Thickness", "Thickness", "Material"])
         if (!(name in properties) && flats.some(flat => property(flat.properties, name))) properties[name] = "Mixed";
     return {item: "", bodies: flats.reduce((sum, flat) => sum + (flat.bodies || 1), 0), properties};
 }
@@ -242,7 +316,7 @@ function setRowFormats(row, keys) {
 // it off again and unchecks the members left with nothing to export. Checking or unchecking a part does the same to
 // its bodies; an assembly's checkbox is its own.
 function bodiesOf(row) {
-    return row.kind === "part" ? rows.filter(other => other.parent === row) : [];
+    return row.kind === "part" ? bodyIndex.get(row) ?? [] : [];
 }
 
 // Whether a model row is inside the assembly, at any level, by the assemblies each row is directly in.
@@ -252,13 +326,32 @@ function isInside(row, assembly) {
         if (key === assembly.key) return true;
         if (seen.has(key)) return false;
         seen.add(key);
-        return walk(rows.find(other => other.key === key)?.within);
+        return walk(rowByKey.get(key)?.within);
     });
     return walk(row.within);
 }
 
 function componentsOf(row) {
-    return row.kind === "assembly" ? rows.filter(other => (other.kind === "part" || other.kind === "assembly") && other !== row && isInside(other, row)) : [];
+    if (row.kind !== "assembly") return [];
+    let list = componentIndex.get(row);
+    if (!list) {
+        list = rows.filter(other => (other.kind === "part" || other.kind === "assembly") && other !== row && isInside(other, row));
+        componentIndex.set(row, list);
+    }
+    return list;
+}
+
+// The per-scan indexes, after the rows are replaced.
+let rowByKey = new Map();
+function indexRows() {
+    rowByKey = new Map(rows.map(row => [row.key, row]));
+    bodyIndex = new Map();
+    for (const row of rows) if (row.kind === "body") {
+        if (!bodyIndex.has(row.parent)) bodyIndex.set(row.parent, []);
+        bodyIndex.get(row.parent).push(row);
+    }
+    componentIndex = new Map();
+    rowCache = new Map();
 }
 
 function membersOf(row) {
@@ -270,21 +363,42 @@ function grouped(row) {
     return multibody(row) || componentsOf(row).length > 0;
 }
 
+const isFlatKey = key => input.flatFormats.some(format => !format.combined && format.key === key);
+
 // The members Each changes for a format. Toolbox and excluded components are left alone when Settings starts them
-// unchecked, so "Each component" doesn't pull in the hardware.
+// unchecked, so "Each component" doesn't pull in the hardware. For an assembly's flat patterns, that's its
+// sheet-metal parts (a multibody one through its sheet-metal bodies).
 function ableMembers(row, key) {
+    if (row.kind === "assembly" && isFlatKey(key)) return sheetComponents(row);
     return membersOf(row).filter(member => formatsFor(member).includes(key) && (member.kind === "body" || defaultChecked(member)));
+}
+
+// Whether a member has a format, for Each: a multibody part has a flat format when all its sheet-metal bodies do.
+function memberHas(member, key) {
+    if (!checked.has(member.key)) return false;
+    if (multibody(member) && isFlatKey(key)) {
+        const state = eachState(member, key);
+        return Boolean(state) && state.on === state.of;
+    }
+    return formatsOf(member).includes(key);
 }
 
 // For a format, how many of the row's members that can have it are exported in it: {on, of}; null when none can.
 function eachState(row, key) {
     const able = ableMembers(row, key);
     if (!able.length) return null;
-    return {on: able.filter(member => checked.has(member.key) && formatsOf(member).includes(key)).length, of: able.length};
+    return {on: able.filter(member => memberHas(member, key)).length, of: able.length};
 }
 
 function setEach(row, key, on) {
     for (const member of ableMembers(row, key)) {
+        if (multibody(member) && isFlatKey(key)) {
+            // Through its sheet-metal bodies; the part is checked with them, and unchecked when nothing's left.
+            setEach(member, key, on);
+            if (on) checked.add(member.key);
+            else if (formatsOf(member).length === 0 && !bodiesOf(member).some(body => checked.has(body.key))) checked.delete(member.key);
+            continue;
+        }
         const keys = new Set(formatsOf(member));
         if (on) keys.add(key); else keys.delete(key);
         setRowFormats(member, [...keys]);
@@ -295,7 +409,9 @@ function setEach(row, key, on) {
 
 // The formats Each can set: 3D and flat patterns for a part's bodies, 3D for an assembly's components.
 function eachFormats(row) {
-    return row.kind === "assembly" ? input.formats : [...input.formats, ...input.flatFormats.filter(format => !format.combined)];
+    const flats = input.flatFormats.filter(format => !format.combined);
+    if (row.kind !== "assembly") return [...input.formats, ...flats];
+    return sheetComponents(row).length ? [...input.formats, ...flats] : input.formats;
 }
 
 // The format keys a row's members are exported in, all or some of them.
@@ -343,7 +459,7 @@ function plan() {
     const folder = root.folder ?? "";
     // A flat pattern of `part` in `format`, shown on `row` (the part, or the sheet-metal body it belongs to).
     const flatOutput = (row, part, flat, format) => ({row, rowKey: part.key, kind: "flat", format: format.key, item: flat.item, flat,
-        label: format.name, folder: joinPath(folder, settings.FolderPerFormat ? format.name : "", flatFolder(part, flat)),
+        label: format.name, folder: joinPath(folder, settings.FolderPerFormat ? formatFolder("flat:" + format.key, format.folder ?? format.name) : "", flatFolder(part, flat)),
         name: renderName(settings.FlatNameTemplate, part, flat), extension: format.extension});
     for (const row of rows) {
         if (!checked.has(row.key)) continue;
@@ -354,7 +470,7 @@ function plan() {
             // Drawing DXF and DWG files have folders of their own, apart from flat patterns.
             for (const format of input.drawingFormats.filter(candidate => chosen.includes(candidate.key))) {
                 outputs.push({row, rowKey: row.key, kind: "drawing", format: format.key, item: "", label: format.name,
-                    folder: joinPath(folder, settings.FolderPerFormat ? format.folder : ""),
+                    folder: joinPath(folder, settings.FolderPerFormat ? formatFolder("drawing:" + format.key, format.folder) : ""),
                     name: renderName(settings.DrawingNameTemplate, row), extension: format.extension});
             }
             continue;
@@ -364,7 +480,7 @@ function plan() {
             // part when the part is checked for the same flat format, so it isn't written twice.
             for (const format of formats) {
                 outputs.push({row, rowKey: row.parent.key, kind: "body", format: format.key, item: row.item, label: format.name,
-                    folder: joinPath(folder, settings.FolderPerFormat ? format.folder : ""),
+                    folder: joinPath(folder, settings.FolderPerFormat ? formatFolder(format.key, format.folder) : ""),
                     name: renderName(settings.BodyNameTemplate, row), extension: format.part});
             }
             const flat = row.parent.flats?.find(candidate => candidate.item === row.item);
@@ -376,8 +492,19 @@ function plan() {
         }
         for (const format of formats) {
             outputs.push({row, rowKey: row.key, kind: "model", format: format.key, item: "", label: format.name,
-                folder: joinPath(folder, settings.FolderPerFormat ? format.folder : ""),
+                folder: joinPath(folder, settings.FolderPerFormat ? formatFolder(format.key, format.folder) : ""),
                 name: renderName(settings.NameTemplate, row), extension: row.kind === "assembly" ? format.assembly : format.part});
+        }
+        if (row.kind === "assembly") {
+            // Every sheet-metal part's flat patterns in one DXF: the parts go to the add-in, one row key per line.
+            for (const format of flatFormats.filter(assemblyCombined)) {
+                const parts = sheetComponents(row);
+                if (!parts.length) continue;
+                const all = assemblyFlat(parts);
+                outputs.push({row, rowKey: row.key, kind: "asmflats", format: format.base, item: parts.map(part => part.key).join("\n"), flat: all,
+                    label: format.name, folder: joinPath(folder, settings.FolderPerFormat ? formatFolder("flat:" + format.base, flatBase(format).folder ?? format.base.toUpperCase()) : "", flatFolder(row, all)),
+                    name: renderName(settings.FlatNameTemplate, {...row, quantity: 1}, all), extension: format.extension});
+            }
         }
         if (row.kind === "part") {
             for (const format of flatFormats) {
@@ -385,23 +512,39 @@ function plan() {
                 // Every flat pattern in one file: a DXF laid out by the add-in, a DWG by SolidWorks.
                 const all = combinedFlat(row);
                 outputs.push({row, rowKey: row.key, kind: "flats", format: format.base, item: "", flat: all, label: format.name,
-                    folder: joinPath(folder, settings.FolderPerFormat ? format.base.toUpperCase() : "", flatFolder(row, all)),
+                    folder: joinPath(folder, settings.FolderPerFormat ? formatFolder("flat:" + format.base, flatBase(format).folder ?? format.base.toUpperCase()) : "", flatFolder(row, all)),
                     name: renderName(settings.FlatNameTemplate, row, all), extension: format.extension});
             }
         }
     }
-    // Two files with one name: the later one gets its configuration added, and failing that a number.
+    // Files that would share a name: when they're of different configurations, each gets its configuration added
+    // (Leg_Long and Leg_Short, not Leg and Leg_Short); anything still the same gets a number.
+    const pathOf = (output, name) => joinPath(output.folder, name + output.extension).toLowerCase();
+    const sharing = new Map();
+    for (const output of outputs) {
+        const key = pathOf(output, output.name);
+        if (!sharing.has(key)) sharing.set(key, []);
+        sharing.get(key).push(output);
+    }
+    for (const group of sharing.values()) {
+        if (group.length < 2 || new Set(group.map(output => output.row.configuration ?? "")).size < 2) continue;
+        for (const output of group) if (output.row.configuration) output.name = output.name + "_" + cleanValue(output.row.configuration);
+    }
     const used = new Set();
     for (const output of outputs) {
         const path = name => joinPath(output.folder, name + output.extension);
         let name = output.name;
-        if (used.has(path(name).toLowerCase()) && output.row.configuration) name = output.name + "_" + cleanValue(output.row.configuration);
         for (let number = 2; used.has(path(name).toLowerCase()); number++) name = output.name + " (" + number + ")";
         output.name = name;
         output.file = path(name);
         used.add(output.file.toLowerCase());
     }
-    return {outputs, errors};
+    const byRow = new Map();
+    for (const output of outputs) {
+        if (!byRow.has(output.row)) byRow.set(output.row, []);
+        byRow.get(output.row).push(output);
+    }
+    return {outputs, errors, byRow};
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -422,7 +565,7 @@ function matchesFilter(row, key) {
 }
 
 function outputsFor(row) {
-    return planned.outputs.filter(output => output.row === row);
+    return planned.byRow?.get(row) ?? [];
 }
 
 function visibleRows() {
@@ -456,9 +599,9 @@ function tag(text, className = "", iconName = "") {
 
 function kindTag(row) {
     if (row.kind === "drawing") return tag("Drawing", "", "drawing.svg");
-    if (row.kind === "body") return row.sheet ? tag("Sheet-metal body", "", "sheet-metal.svg") : tag("Body", "", "body.svg");
+    if (row.kind === "body") return row.sheet ? tag("Sheet-metal body", "", "sheet-metal.svg") : row.plate ? tag("Plate body", "", "body.svg") : tag("Body", "", "body.svg");
     if (row.kind === "assembly") return tag(row.top ? "Assembly" : "Sub-assembly", "", "assembly.svg");
-    if (row.flats?.length) return tag("Sheet metal", "", "sheet-metal.svg");
+    if (row.flats?.length) return onlyPlates(row) ? tag("Plate", "", "part.svg") : tag("Sheet metal", "", "sheet-metal.svg");
     return tag("Part", "", "part.svg");
 }
 
@@ -480,109 +623,140 @@ function resultSummary(row) {
     return element;
 }
 
+// Everything a row's line in the table shows, as text: when it's the same as last time, the line is kept as it was.
+// Only lines that changed are built again, so a click in a big assembly doesn't redraw every row.
+let rowCache = new Map();     // row -> {signature, tr}
+let shownRows = [];
+function rowSignature(row) {
+    const files = outputsFor(row);
+    return JSON.stringify([checked.has(row.key), formatsText(row), rowFormats.has(row.key), buildQuantity,
+        files.slice(0, 3).map(output => output.name + output.extension), files.length,
+        files.map(output => results.get(output.file.toLowerCase())?.status ?? "")]);
+}
+
+function rowElement(row) {
+    const signature = rowSignature(row);
+    const cached = rowCache.get(row);
+    if (cached && cached.signature === signature) return cached.tr;
+    const tr = buildRow(row);
+    rowCache.set(row, {signature, tr});
+    return tr;
+}
+
+function buildRow(row) {
+    const tr = document.createElement("tr");
+    tr.dataset.key = row.key;
+    tr.classList.toggle("unchecked", !checked.has(row.key));
+
+    const select = document.createElement("td");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = checked.has(row.key);
+    box.setAttribute("aria-label", "Export " + row.title);
+    box.addEventListener("click", event => event.stopPropagation());
+    box.addEventListener("change", () => {
+        if (box.checked) checked.add(row.key); else checked.delete(row.key);
+        if (multibody(row)) checkBodies(row, box.checked);
+        update();
+    });
+    select.append(box);
+
+    const name = document.createElement("td");
+    const title = document.createElement("span");
+    title.className = "item-name";
+    title.textContent = row.kind === "body" ? row.item : row.name;
+    title.title = row.path || row.title;
+    name.append(title);
+    if (row.kind === "body" || row.kind === "drawing") {
+        // Bodies sit under their part and drawings under their model, indented, with it named underneath.
+        tr.classList.add(row.kind === "body" ? "body-row" : "drawing-row");
+        const parent = document.createElement("span");
+        parent.className = "parent-name";
+        parent.textContent = row.kind === "body" ? "in " + row.parent.name : "of " + row.modelNames.join(", ");
+        name.append(parent);
+    }
+
+    const kind = document.createElement("td");
+    kind.append(kindTag(row));
+    const configuration = document.createElement("td");
+    configuration.textContent = row.configuration;
+    const quantity = document.createElement("td");
+    quantity.className = "numeric";
+    quantity.textContent = row.kind === "drawing" ? "" : built(row.quantity);
+
+    const formatsCell = document.createElement("td");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "format-button";
+    button.dataset.key = row.key;
+    const chosen = formatsOf(row);
+    button.textContent = formatsText(row);
+    button.classList.toggle("none", button.textContent === "None");
+    button.classList.toggle("custom", rowFormats.has(row.key));
+    button.title = "Formats to export " + (row.kind === "body" ? row.item : row.name) + " in" +
+        (rowFormats.has(row.key) ? " (chosen for this row)" : " (the defaults for " + kindFor(kindOf(row)).name.toLowerCase() + ")");
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", event => { event.stopPropagation(); openFormatMenu(row, button); });
+    formatsCell.append(button);
+
+    const files = document.createElement("td");
+    const list = outputsFor(row);
+    for (const output of list.slice(0, 3)) {
+        const line = document.createElement("span");
+        line.className = "row-files";
+        line.textContent = output.name + output.extension;
+        files.append(line);
+    }
+    if (list.length > 3) {
+        const more = document.createElement("span");
+        more.className = "row-files more";
+        more.textContent = "and " + (list.length - 3) + " more";
+        files.append(more);
+    }
+
+    const notes = document.createElement("td");
+    if (row.toolbox) notes.append(tag("Toolbox", "toolbox"));
+    if (row.excluded) notes.append(tag("Not in BOM", "excluded"));
+    if (row.isVirtual) notes.append(tag("Virtual", "virtual"));
+    if (row.problem) {
+        const flag = document.createElement("span");
+        flag.className = "flag warning";
+        flag.title = row.problem;
+        flag.append(icon("warning.svg", ""));
+        notes.append(flag);
+    }
+    const result = resultSummary(row);
+    if (result) notes.append(result);
+
+    tr.append(select, name, kind, configuration, quantity, formatsCell, files, notes);
+    tr.addEventListener("click", () => focusRow(row.key));
+    return tr;
+    return tr;
+}
+
 function renderRows() {
     const body = $("#rows");
     const shown = visibleRows();
-    body.replaceChildren(...shown.map(row => {
-        const tr = document.createElement("tr");
-        tr.dataset.key = row.key;
-        tr.classList.toggle("focused", row.key === focusedKey);
-        tr.classList.toggle("unchecked", !checked.has(row.key));
-
-        const select = document.createElement("td");
-        const box = document.createElement("input");
-        box.type = "checkbox";
-        box.checked = checked.has(row.key);
-        box.setAttribute("aria-label", "Export " + row.title);
-        box.addEventListener("click", event => event.stopPropagation());
-        box.addEventListener("change", () => {
-            if (box.checked) checked.add(row.key); else checked.delete(row.key);
-            if (multibody(row)) checkBodies(row, box.checked);
-            update();
-        });
-        select.append(box);
-
-        const name = document.createElement("td");
-        const title = document.createElement("span");
-        title.className = "item-name";
-        title.textContent = row.kind === "body" ? row.item : row.name;
-        title.title = row.path || row.title;
-        name.append(title);
-        if (row.kind === "body" || row.kind === "drawing") {
-            // Bodies sit under their part and drawings under their model, indented, with it named underneath.
-            tr.classList.add(row.kind === "body" ? "body-row" : "drawing-row");
-            const parent = document.createElement("span");
-            parent.className = "parent-name";
-            parent.textContent = row.kind === "body" ? "in " + row.parent.name : "of " + row.modelNames.join(", ");
-            name.append(parent);
-        }
-
-        const kind = document.createElement("td");
-        kind.append(kindTag(row));
-        const configuration = document.createElement("td");
-        configuration.textContent = row.configuration;
-        const quantity = document.createElement("td");
-        quantity.className = "numeric";
-        quantity.textContent = row.quantity;
-
-        const formatsCell = document.createElement("td");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "format-button";
-        button.dataset.key = row.key;
-        const chosen = formatsOf(row);
-        button.textContent = formatsText(row);
-        button.classList.toggle("none", button.textContent === "None");
-        button.classList.toggle("custom", rowFormats.has(row.key));
-        button.title = "Formats to export " + (row.kind === "body" ? row.item : row.name) + " in" +
-            (rowFormats.has(row.key) ? " (chosen for this row)" : " (the defaults for " + kindFor(kindOf(row)).name.toLowerCase() + ")");
-        button.setAttribute("aria-haspopup", "dialog");
-        button.addEventListener("click", event => { event.stopPropagation(); openFormatMenu(row, button); });
-        formatsCell.append(button);
-
-        const files = document.createElement("td");
-        const list = outputsFor(row);
-        for (const output of list.slice(0, 3)) {
-            const line = document.createElement("span");
-            line.className = "row-files";
-            line.textContent = output.name + output.extension;
-            files.append(line);
-        }
-        if (list.length > 3) {
-            const more = document.createElement("span");
-            more.className = "row-files more";
-            more.textContent = "and " + (list.length - 3) + " more";
-            files.append(more);
-        }
-
-        const notes = document.createElement("td");
-        if (row.toolbox) notes.append(tag("Toolbox", "toolbox"));
-        if (row.excluded) notes.append(tag("Not in BOM", "excluded"));
-        if (row.isVirtual) notes.append(tag("Virtual", "virtual"));
-        if (row.problem) {
-            const flag = document.createElement("span");
-            flag.className = "flag warning";
-            flag.title = row.problem;
-            flag.append(icon("warning.svg", ""));
-            notes.append(flag);
-        }
-        const result = resultSummary(row);
-        if (result) notes.append(result);
-
-        tr.append(select, name, kind, configuration, quantity, formatsCell, files, notes);
-        tr.addEventListener("click", () => focusRow(row.key));
-        return tr;
-    }));
+    const elements = shown.map(rowElement);
+    const sameRows = shown.length === shownRows.length && shown.every((row, index) => row === shownRows[index]);
+    if (sameRows && body.children.length === elements.length) {
+        // The same rows in the same order: swap in only the lines that were built again.
+        elements.forEach((tr, index) => { if (body.children[index] !== tr) body.children[index].replaceWith(tr); });
+    } else body.replaceChildren(...elements);
+    shownRows = shown;
+    for (const tr of elements) tr.classList.toggle("focused", tr.dataset.key === focusedKey);
 
     const empty = $("#empty-note");
     empty.hidden = shown.length > 0;
     empty.textContent = rows.length ? "Nothing matches the filters." : emptyText();
 
-    const shownChecked = shown.filter(row => checked.has(row.key)).length;
+    // The heading's checkbox counts the rows Select all would check (not bodies with nothing to export).
+    const checkable = shown.filter(row => row.kind !== "body" || formatsOf(row).length > 0 || checked.has(row.key));
+    const shownChecked = checkable.filter(row => checked.has(row.key)).length;
     const all = $("#select-all");
-    all.checked = shown.length > 0 && shownChecked === shown.length;
-    all.indeterminate = shownChecked > 0 && shownChecked < shown.length;
-    all.disabled = shown.length === 0;
+    all.checked = checkable.length > 0 && shownChecked === checkable.length;
+    all.indeterminate = shownChecked > 0 && shownChecked < checkable.length;
+    all.disabled = checkable.length === 0;
     const checkedRows = rows.filter(row => checked.has(row.key)).length;
     $("#selection-count").textContent = rows.length ? checkedRows + " of " + rows.length + " checked" : "";
 }
@@ -706,13 +880,17 @@ function renderGroupedMenu(row) {
     $("#format-menu-models").replaceChildren(...headings(), ...input.formats.flatMap(format =>
         assembly ? line(format.name, eachBox(format.key), ownBox(format.key), "A file of each part and sub-assembly in it", "One " + format.assembly + " of the whole assembly")
             : line(format.name, eachBox(format.key), ownBox(format.key), "A " + format.part + " of each body", "One " + format.part + " of the whole part")));
-    const flats = !assembly && hasFlat(row);
+    const flats = assembly ? sheetComponents(row).length > 0 : hasFlat(row);
     $("#format-menu-flats-heading").hidden = !flats;
     $("#format-menu-flats").hidden = !flats;
-    $("#format-menu-flats").replaceChildren(...(flats ? [...headings(), ...input.flatFormats.filter(format => !format.combined).flatMap(format => {
+    $("#format-menu-flats").replaceChildren(...(flats ? [...headings(), ...input.flatFormats.filter(format => !format.combined)
+        .flatMap(format => {
         const combined = input.flatFormats.find(candidate => candidate.combined && candidate.base === format.key);
-        return line(format.name, eachBox(format.key), combined ? ownBox(combined.key) : null,
-            "A " + format.extension + " of each sheet-metal body's flat pattern", "Every flat pattern of the part in one " + format.extension);
+        return assembly
+            ? line(format.name, eachBox(format.key), combined ? ownBox(combined.key) : null,
+                "A " + format.extension + " of each sheet-metal part's flat patterns", "Every sheet-metal part's flat patterns in one " + format.extension + ", labeled")
+            : line(format.name, eachBox(format.key), combined ? ownBox(combined.key) : null,
+                "A " + format.extension + " of each sheet-metal body's flat pattern", "Every flat pattern of the part in one " + format.extension);
     })] : []));
     $("#format-menu-models").classList.add("format-grid");
     $("#format-menu-flats").classList.add("format-grid");
@@ -835,18 +1013,21 @@ function renderDetails() {
         fact(facts, "Part", row.parent.title);
         fact(facts, "Body", row.item);
         fact(facts, "Configuration", row.configuration);
-        fact(facts, "Quantity", row.bodies > 1 ? row.quantity + " (" + row.bodies + " in each part)" : String(row.quantity));
+        fact(facts, "Quantity", row.bodies > 1 ? built(row.quantity) + " (" + row.bodies + " in each part)" : String(built(row.quantity)));
         fact(facts, "Material", row.material);
         fact(facts, "Description", values.description);
         fact(facts, "Length", values.length);
         fact(facts, "Sheet metal", row.sheet ? "Yes; its flat pattern is exported with it unless the whole part is checked" : "");
+        fact(facts, "Plate", row.plate ? "Yes; the outline of its face is exported as its flat pattern" : "");
     } else {
     fact(facts, "File", row.path || "Not saved yet");
     fact(facts, "Configuration", row.configurations > 1 ? row.configuration + " (one of " + row.configurations + ")" : row.configuration);
-    fact(facts, "Quantity", String(row.quantity));
+    fact(facts, "Quantity", buildQuantity > 1 ? built(row.quantity) + " (" + row.quantity + " in each, for " + buildQuantity + ")" : String(row.quantity));
     fact(facts, "Material", row.material);
     fact(facts, "Description", property(row.properties, "Description"));
-    fact(facts, "Sheet metal", row.flats?.length ? row.flats.length + (row.flats.length === 1 ? " flat pattern" : " flat patterns") : "");
+    const sheetFlats = (row.flats ?? []).filter(flat => !flat.plate).length, plateFlats = (row.flats ?? []).filter(flat => flat.plate).length;
+    fact(facts, "Sheet metal", sheetFlats ? sheetFlats + (sheetFlats === 1 ? " flat pattern" : " flat patterns") : "");
+    fact(facts, "Plates", plateFlats ? plateFlats + (plateFlats === 1 ? " plate, exported by its face's outline" : " plates, exported by their faces' outlines") : "");
     fact(facts, "Bodies", row.bodies?.length ? row.bodies.length + " (listed under it)" : "");
     }
 
@@ -855,7 +1036,7 @@ function renderDetails() {
         $("#flat-rows").replaceChildren(...row.flats.map(flat => {
             const tr = document.createElement("tr");
             for (const [text, numeric] of [[flat.item || "(whole part)", false],
-                [property(flat.properties, "Sheet Metal Thickness"), false], [String((flat.bodies || 1) * row.quantity), true]]) {
+                [property(flat.properties, "Sheet Metal Thickness") || property(flat.properties, "Thickness"), false], [String(built((flat.bodies || 1) * row.quantity)), true]]) {
                 const td = document.createElement("td");
                 td.textContent = text;
                 if (numeric) td.className = "numeric";
@@ -878,6 +1059,7 @@ function renderDetails() {
                 note.textContent = {ok: "\u2713 Exported" + (result.file.toLowerCase() !== output.file.toLowerCase() ? " as " + result.file : "") +
                     (result.message ? ". " + result.message : ""),
                     skipped: "Skipped: " + result.message, failed: "\u2717 " + result.message, canceled: "Not exported (stopped)"}[result.status] ?? result.message;
+                if (result.status === "ok" && typeof result.seconds === "number") note.textContent += " (" + result.seconds.toFixed(1) + " s)";
                 li.append(note);
             }
             return li;
@@ -1019,6 +1201,10 @@ async function run(Action, extra = {}, workingText = "Working in SolidWorks...")
     if (workingText) setHostStatus(workingText);
     restartStopTimer();
     let message = null;
+    // While SolidWorks exports, this window isn't kept above it: with it on top, SolidWorks' flat-pattern exports
+    // failed and SolidWorks crashed over a long export. It goes back on top when the export is done.
+    const dropTop = Action === "export" && settings.KeepOnTop;
+    if (dropTop) await invoke("set_on_top", {on: false}).catch(() => {});
     try {
         const reply = request(Action, extra);
         mainRequest = lastRequestId;
@@ -1037,6 +1223,7 @@ async function run(Action, extra = {}, workingText = "Working in SolidWorks...")
         $("#stop-waiting").hidden = true;
         mainRequest = 0;
         busy = false;
+        if (dropTop && settings.KeepOnTop) invoke("set_on_top", {on: true}).catch(() => {});
         document.documentElement.classList.remove("busy");
         update();
     }
@@ -1066,10 +1253,12 @@ function handlePush(message) {
     if (message.closed) {
         scan = {document: "", documentTitle: "", documentFolder: "", documentKind: ""};
         rows = [];
+        indexRows();
         checked.clear();
         focusedKey = null;
     }
     renderDocuments();
+    if (!$("#batch-panel").hidden) renderBatch();
     if (wasFocused) $("#document-select").focus();
     if (message.message) {
         clearConfirm();
@@ -1100,7 +1289,7 @@ function expandRows(scanned, drawings) {
         const models = (drawing.models ?? []).map(key => byKey.get(key)).filter(Boolean);
         return {key: drawing.key, kind: "drawing", name: drawing.name, title: drawing.title, path: drawing.path, model: models[0],
             modelNames: [...new Set(models.map(model => model.name))], configuration: "", configurations: 0, quantity: "",
-            properties: {}, problem: "", flats: []};
+            properties: {}, problem: drawing.problem ?? "", flats: []};
     });
     for (const row of scanned ?? []) {
         list.push(row);
@@ -1110,7 +1299,7 @@ function expandRows(scanned, drawings) {
             list.push({
                 key: row.key + "#" + body.item, kind: "body", parent: row, item: body.item, name: row.name, title: body.item,
                 path: row.path, configuration: row.configuration, configurations: row.configurations,
-                bodies: body.bodies || 1, quantity: (body.bodies || 1) * (row.quantity ?? 1), sheet: Boolean(body.sheet),
+                bodies: body.bodies || 1, quantity: (body.bodies || 1) * (row.quantity ?? 1), sheet: Boolean(body.sheet), plate: Boolean(body.plate),
                 material: body.material || row.material || "", properties: body.properties ?? {}, problem: "", flats: []
             });
         }
@@ -1127,6 +1316,7 @@ function applyScan(message) {
         documentKind: message.documentKind ?? ""};
     documents = message.documents ?? documents;
     rows = expandRows(message.rows, message.drawings);
+    indexRows();
     if (!same) rowFormats.clear();
     checked.clear();
     for (const row of rows) {
@@ -1192,7 +1382,11 @@ $("#confirm-no").addEventListener("click", clearConfirm);
 
 $("#select-all").addEventListener("change", () => {
     const on = $("#select-all").checked;
-    for (const row of visibleRows()) if (on) checked.add(row.key); else checked.delete(row.key);
+    // A body with no formats has nothing to export, so it's left unchecked.
+    for (const row of visibleRows()) {
+        if (!on) checked.delete(row.key);
+        else if (row.kind !== "body" || formatsOf(row).length > 0) checked.add(row.key);
+    }
     update();
 });
 $("#search").addEventListener("input", renderRows);
@@ -1214,12 +1408,35 @@ $(".table-scroll").tabIndex = 0;
 // Exporting
 // ---------------------------------------------------------------------------------------------------------------
 
+// What the report says about one file, in the add-in's ReportColumns order from Kind to Width.
+const reportKinds = {model: "3D", body: "Body", flat: "Flat pattern", flats: "Flat patterns, one file", asmflats: "Flat patterns, one file",
+    drawing: "Drawing"};
+function reportRow(output) {
+    const row = output.row;
+    const source = output.kind === "flat" || output.kind === "flats" ? (row.kind === "body" ? row.parent : row) : row;
+    const values = fieldValues(source, output.flat);
+    const length = output.flat ? property(output.flat.properties, "Bounding Box Length") : values.length ?? "";
+    const width = output.flat ? property(output.flat.properties, "Bounding Box Width") : values.width ?? "";
+    return [reportKinds[output.kind] ?? output.kind, output.label ?? output.format, source.name ?? "", source.configuration ?? "",
+        output.item ?? (row.kind === "body" ? row.item : ""), values.description ?? "", values.qty ?? "", values.material ?? "",
+        values.thickness ?? "", length, width].map(value => String(value ?? ""));
+}
+
+// What an export asks the add-in for: each file, the build quantity, and the report's details when it's on.
+function exportRequest(outputs) {
+    return {
+        Outputs: outputs.map(output => ({Row: output.rowKey, Kind: output.kind, Format: output.format, Item: output.item, File: output.file})),
+        BuildQuantity: buildQuantity, Report: settings.ExportReport ? outputs.map(reportRow) : null
+    };
+}
+
 async function exportFiles() {
     if (busy) return;
     planned = plan();
     if (planned.errors.length || !planned.outputs.length) { update(); return; }
     const outputs = planned.outputs;
-    const Outputs = outputs.map(output => ({Row: output.rowKey, Kind: output.kind, Format: output.format, Item: output.item, File: output.file}));
+    const request = exportRequest(outputs);
+    const Outputs = request.Outputs;
     const progress = $("#progress");
     progress.max = outputs.length;
     progress.value = 0;
@@ -1227,7 +1444,7 @@ async function exportFiles() {
     $("#stop-export").hidden = false;
     $("#stop-export").disabled = false;
     try {
-        const message = await run("export", {Outputs},
+        const message = await run("export", request,
             "Exporting " + outputs.length + (outputs.length === 1 ? " file" : " files") + "... SolidWorks is busy until it finishes.");
         if (message?.type === "exported") {
             results = new Map();
@@ -1361,15 +1578,171 @@ function syncControls() {
     $("#uncheck-excluded").checked = Boolean(settings.UncheckExcluded);
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
     $("#label-combined").checked = Boolean(settings.LabelCombined);
+    $("#plate-flats").checked = Boolean(settings.PlateFlats);
+    $("#export-report").checked = Boolean(settings.ExportReport);
+    $("#export-zip").checked = Boolean(settings.ExportZip);
+    for (const select of $$("[data-format-option]")) {
+        const value = settings.FormatOptions?.[select.dataset.formatOption];
+        select.value = value === undefined || ![...select.options].some(option => option.value === String(value)) ? "" : String(value);
+    }
+    for (const field of $$("[data-folder-key]")) {
+        const value = settings.FormatFolders?.[field.dataset.folderKey] ?? "";
+        if (document.activeElement !== field) field.value = value;
+    }
     for (const [selector, key, kind] of bendControls) {
         const control = $(selector);
         if (kind === "check") control.checked = Boolean(settings[key]);
         else if (document.activeElement !== control) control.value = String(settings[key] ?? "");
     }
+    $("#keep-on-top").checked = settings.KeepOnTop !== false;
     $("#display-style").value = settings.DisplayStyle;
     for (const [selector, key] of previewChecks) $(selector).checked = Boolean(settings[key]);
     applyTheme(settings.Theme);
     applyFont(settings.Font);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Batch export
+// ---------------------------------------------------------------------------------------------------------------
+
+// Documents for a batch: the open ones chosen (by key), and files from folders ({path, title, kind, chosen}).
+const batchOpen = new Set();
+let batchFiles = [];
+let batchRunning = false;
+let batchStopping = false;
+
+function batchQueue() {
+    const files = batchFiles.filter(file => file.chosen && (file.kind === "assembly" ? $("#batch-assemblies").checked : $("#batch-parts").checked));
+    return [...documents.filter(document_ => batchOpen.has(document_.key)).map(document_ => ({key: document_.key, title: document_.title})),
+        // A file that's also a chosen open document is exported once, as the open one.
+        ...files.filter(file => ![...batchOpen].some(key => key.toLowerCase() === file.path.toLowerCase()))
+            .map(file => ({path: file.path, title: file.title}))];
+}
+
+function batchBox(text, title, chosen, onChange) {
+    const label = document.createElement("label");
+    label.className = "check";
+    label.title = title;
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = chosen;
+    box.disabled = batchRunning;
+    box.addEventListener("change", () => { onChange(box.checked); renderBatch(); });
+    label.append(box, " " + text);
+    return label;
+}
+
+function renderBatch() {
+    for (const key of [...batchOpen]) if (!documents.some(document_ => document_.key === key)) batchOpen.delete(key);
+    $("#batch-open").replaceChildren(...documents.map(document_ => batchBox(document_.title, document_.key, batchOpen.has(document_.key),
+        on => { if (on) batchOpen.add(document_.key); else batchOpen.delete(document_.key); })));
+    $("#batch-open-none").hidden = documents.length > 0;
+    const shown = batchFiles.filter(file => file.kind === "assembly" ? $("#batch-assemblies").checked : $("#batch-parts").checked);
+    $("#batch-files").replaceChildren(...shown.map(file => batchBox(file.path, file.path, file.chosen, on => { file.chosen = on; })));
+    const count = batchQueue().length;
+    const start = $("#batch-start");
+    start.textContent = count ? "Export " + count + (count === 1 ? " document" : " documents") : "Export";
+    start.disabled = batchRunning || busy || count === 0;
+    $("#batch-stop").hidden = !batchRunning;
+    $("#close-batch").disabled = batchRunning;
+    $("#batch-add-folder").disabled = batchRunning || busy;
+}
+
+$("#open-batch").addEventListener("click", () => {
+    if (!input || busy) return;
+    $("#main-page").hidden = true;
+    $("#batch-panel").hidden = false;
+    renderBatch();
+    $("#close-batch").focus();
+});
+$("#close-batch").addEventListener("click", () => {
+    if (batchRunning) return;
+    $("#batch-panel").hidden = true;
+    $("#main-page").hidden = false;
+    $("#open-batch").focus();
+    update();
+});
+for (const selector of ["#batch-parts", "#batch-assemblies"]) $(selector).addEventListener("change", renderBatch);
+
+$("#batch-add-folder").addEventListener("click", async () => {
+    const chosen = await run("browse", {Folder: batchFiles[0]?.path.replace(/\\[^\\]*$/, "") || scan.documentFolder}, "");
+    if (chosen?.type !== "folder" || !chosen.path) { renderBatch(); return; }
+    const listed = await run("listFolder", {Folder: chosen.path, Subfolders: $("#batch-subfolders").checked}, "Listing " + chosen.path + "...");
+    if (listed?.type !== "files") {
+        $("#batch-status").textContent = listed?.message ?? "The folder couldn't be listed.";
+        renderBatch();
+        return;
+    }
+    const known = new Set(batchFiles.map(file => file.path.toLowerCase()));
+    for (const file of listed.files) if (!known.has(file.path.toLowerCase())) batchFiles.push({...file, chosen: true});
+    $("#batch-files-note").textContent = listed.files.length + (listed.files.length === 1 ? " part or assembly" : " parts and assemblies") + " in " +
+        chosen.path + (listed.truncated ? " (the first 2000 only)" : "") + ".";
+    renderBatch();
+});
+
+$("#batch-stop").addEventListener("click", () => {
+    batchStopping = true;
+    $("#batch-stop").disabled = true;
+    $("#batch-status").textContent = "Stopping after the document being exported...";
+});
+
+$("#batch-start").addEventListener("click", runBatch);
+
+// One document after another: scan it (opening it first if it's a file), export what the Settings defaults give,
+// and close it again if the batch opened it. The window's own document is scanned again at the end.
+async function runBatch() {
+    const queue = batchQueue();
+    if (!queue.length || batchRunning || busy) return;
+    batchRunning = true;
+    batchStopping = false;
+    $("#batch-stop").disabled = false;
+    const original = scan.document;
+    const lines = queue.map(item => {
+        const li = document.createElement("li");
+        li.textContent = item.title + ": waiting";
+        return li;
+    });
+    $("#batch-progress").replaceChildren(...lines);
+    renderBatch();
+    let exported = 0, failed = 0;
+    const note = (index, text, status) => { lines[index].textContent = queue[index].title + ": " + text; lines[index].className = status ?? ""; };
+    for (let index = 0; index < queue.length; index++) {
+        if (batchStopping) { note(index, "not exported (stopped)", "skipped"); continue; }
+        const item = queue[index];
+        note(index, "scanning...");
+        // A fresh scan, with the Settings defaults rather than any row choices.
+        scan = {...scan, document: ""};
+        const scanned = item.key ? await run("selectDocument", {DocumentKey: item.key}, "Batch: scanning " + item.title + "...")
+            : await run("openFile", {Path: item.path}, "Batch: opening " + item.title + "...");
+        if (scanned?.type !== "scan" || !scanned.ok || !scanned.document) {
+            note(index, scanned?.message ?? "couldn't be scanned", "failed");
+            failed++;
+            continue;
+        }
+        rowFormats.clear();
+        planned = plan();
+        if (planned.errors.length) note(index, planned.errors.join(" "), "failed"), failed++;
+        else if (!planned.outputs.length) note(index, "nothing to export with the formats rows start with", "skipped");
+        else {
+            note(index, "exporting " + planned.outputs.length + (planned.outputs.length === 1 ? " file..." : " files..."));
+            const result = await run("export", exportRequest(planned.outputs), "Batch: exporting " + item.title + "...");
+            if (result?.type === "exported") {
+                note(index, [result.message, result.warning].filter(Boolean).join(" "), result.ok ? "ok" : "failed");
+                if (result.ok) exported++; else failed++;
+                lastFolder = result.folder || lastFolder;
+            } else {
+                note(index, result?.message ?? "not exported", "failed");
+                failed++;
+            }
+        }
+        if (item.path) await run("closeFile", {DocumentKey: scanned.document}, "");
+    }
+    batchRunning = false;
+    $("#batch-status").textContent = "Batch done: " + exported + " of " + queue.length + (queue.length === 1 ? " document" : " documents") + " exported" +
+        (failed ? ", " + failed + " with problems" : "") + ".";
+    // Back to the window's own document (the add-in says so if it was closed meanwhile).
+    if (original) await selectDocument(original);
+    renderBatch();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1396,6 +1769,11 @@ $("#find-other-drawings").addEventListener("change", () => {
     rescanNeeded = true;
     update();
 });
+$("#plate-flats").addEventListener("change", () => {
+    settings.PlateFlats = $("#plate-flats").checked;
+    rescanNeeded = true;
+    update();
+});
 $("#include-subassemblies").addEventListener("change", () => {
     settings.IncludeSubassemblies = $("#include-subassemblies").checked;
     rescanNeeded = true;
@@ -1411,6 +1789,89 @@ for (const [selector, key, flag] of [["#uncheck-toolbox", "UncheckToolbox", "too
 }
 $("#open-folder-after").addEventListener("change", () => { settings.OpenFolder = $("#open-folder-after").checked; update(); });
 $("#label-combined").addEventListener("change", () => { settings.LabelCombined = $("#label-combined").checked; update(); });
+$("#export-report").addEventListener("change", () => { settings.ExportReport = $("#export-report").checked; update(); });
+$("#export-zip").addEventListener("change", () => { settings.ExportZip = $("#export-zip").checked; update(); });
+$("#build-quantity").addEventListener("input", () => {
+    const value = Math.floor(Number($("#build-quantity").value));
+    if (!Number.isFinite(value) || value < 1 || value > 100000) return;
+    buildQuantity = value;
+    update();
+});
+
+// Settings > 3D format options: the options this SolidWorks offers, each starting at SolidWorks' own setting.
+function buildFormatOptions() {
+    const options = input.formatOptions ?? [];
+    $("#format-options-none").hidden = options.length > 0;
+    const cells = [];
+    let group = null;
+    for (const option of options) {
+        if (option.group !== group) {
+            group = option.group;
+            const heading = document.createElement("span");
+            heading.className = "format-options-group";
+            heading.textContent = group;
+            cells.push(heading);
+        }
+        const id = "format-option-" + option.key.replace(/[^a-z0-9]/gi, "-");
+        const label = document.createElement("label");
+        label.htmlFor = id;
+        label.textContent = option.label;
+        const select = document.createElement("select");
+        select.id = id;
+        select.dataset.formatOption = option.key;
+        const own = document.createElement("option");
+        own.value = "";
+        own.textContent = "SolidWorks' setting";
+        select.append(own, ...option.choices.map(choice => {
+            const item = document.createElement("option");
+            item.value = String(choice.value);
+            item.textContent = choice.label;
+            return item;
+        }));
+        select.addEventListener("change", () => {
+            const chosen = {...(settings.FormatOptions ?? {})};
+            if (select.value === "") delete chosen[option.key]; else chosen[option.key] = Number(select.value);
+            settings.FormatOptions = chosen;
+            update();
+        });
+        cells.push(label, select);
+        if (option.hint) {
+            const hint = document.createElement("p");
+            hint.className = "hint";
+            hint.textContent = option.hint;
+            cells.push(hint);
+        }
+    }
+    $("#format-options").replaceChildren(...cells);
+}
+
+// Settings > Folders > Folder names: one per format, blank for the usual name.
+function buildFolderNames() {
+    const entries = [
+        ...input.formats.map(format => ({key: format.key, name: format.name, usual: format.folder})),
+        ...input.flatFormats.filter(format => !format.combined).map(format => ({key: "flat:" + format.key, name: format.key === "drw" ? "Flat-pattern drawings" : format.name + " flat patterns", usual: format.folder ?? format.name})),
+        ...input.drawingFormats.map(format => ({key: "drawing:" + format.key, name: format.name + " drawings", usual: format.folder}))
+    ];
+    $("#folder-names").replaceChildren(...entries.flatMap(entry => {
+        const id = "folder-name-" + entry.key.replace(/[^a-z0-9]/gi, "-");
+        const label = document.createElement("label");
+        label.htmlFor = id;
+        label.textContent = entry.name;
+        const field = document.createElement("input");
+        field.id = id;
+        field.dataset.folderKey = entry.key;
+        field.placeholder = entry.usual;
+        field.spellcheck = false;
+        field.autocomplete = "off";
+        field.addEventListener("input", () => {
+            const names = {...(settings.FormatFolders ?? {})};
+            if (field.value.trim()) names[entry.key] = field.value; else delete names[entry.key];
+            settings.FormatFolders = names;
+            update();
+        });
+        return [label, field];
+    }));
+}
 
 // Bend lines in DXF files: their layer and look, and bend notes.
 const bendControls = [
@@ -1462,6 +1923,11 @@ function applyFont(font) {
     document.documentElement.style.setProperty("--font", `"${name}", "Segoe UI", system-ui, sans-serif`);
 }
 fontChoice.addEventListener("change", () => { settings.Font = fontChoice.value; applyFont(fontChoice.value); update(); });
+$("#keep-on-top").addEventListener("change", () => {
+    settings.KeepOnTop = $("#keep-on-top").checked;
+    invoke("set_on_top", {on: settings.KeepOnTop}).catch(() => {});
+    update();
+});
 // The body viewer's look, as in Auto Cut List.
 const previewChecks = [["#shadows", "Shadows"], ["#gloss", "Gloss"], ["#cartoon", "Cartoon"], ["#perspective", "Perspective"], ["#part-colors", "PartColors"]];
 $("#display-style").addEventListener("change", () => { settings.DisplayStyle = $("#display-style").value; viewer.setOptions(viewerOptions()); update(); });
@@ -1594,6 +2060,9 @@ $("#preset-store").addEventListener("click", () => {
 $("#preset-load").addEventListener("click", () => {
     const preset = findPreset(presetList.value);
     if (!preset) return;
+    // Settings that decide what the scan finds: a preset that changes them rescans when Settings is closed.
+    const scanKeys = ["IncludeSubassemblies", "AllConfigurations", "FindOtherDrawings", "PlateFlats"];
+    if (scanKeys.some(key => Boolean(preset.settings[key]) !== Boolean(settings[key]))) rescanNeeded = true;
     Object.assign(settings, preset.settings);
     activePreset = preset.name;
     syncControls();
@@ -1658,6 +2127,8 @@ for (const id of ["#preset-store", "#preset-rename"]) $(id).addEventListener("cl
         return option;
     }));
     buildFormatDefaults();
+    buildFormatOptions();
+    buildFolderNames();
     presets = (input.presets ?? []).map(validatePreset).filter(Boolean);
     activePreset = input.activePreset ?? "";
     syncControls();

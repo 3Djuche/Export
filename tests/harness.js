@@ -23,7 +23,8 @@ function defaults() {
         OpenFolder: false, Theme: "white", Font: "Segoe UI",
         DisplayStyle: "edges", Shadows: false, Gloss: false, Cartoon: false, Perspective: false, PartColors: true,
         LabelCombined: true, BendStyling: true, BendLayer: "BEND", BendColor: 1, BendLinetype: "CONTINUOUS", BendLineweight: 25,
-        BendNotes: false, BendNoteHeight: 3, BendNoteFormat: "{direction} {angle}\u00B0 R{radius}"
+        BendNotes: false, BendNoteHeight: 3, BendNoteFormat: "{direction} {angle}\u00B0 R{radius}",
+        ExportReport: false, ExportZip: false, FormatOptions: {}, FormatFolders: {}, KeepOnTop: true, PlateFlats: false
     };
 }
 
@@ -61,16 +62,23 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
     window.HTMLCanvasElement.prototype.getContext = () => null;
     const data = {
         version: "0.1.0", settings: {...defaults(), ...settings}, defaults: defaults(), formats,
-        flatFormats: [{key: "dxf", name: "DXF", extension: ".dxf", combined: false, base: "dxf"},
-            {key: "dwg", name: "DWG", extension: ".dwg", combined: false, base: "dwg"},
-            {key: "dxfall", name: "DXF, all in one", extension: ".dxf", combined: true, base: "dxf"},
-            {key: "dwgall", name: "DWG, all in one", extension: ".dwg", combined: true, base: "dwg"}],
+        flatFormats: [{key: "dxf", name: "DXF", extension: ".dxf", combined: false, base: "dxf", folder: "DXF"},
+            {key: "dwg", name: "DWG", extension: ".dwg", combined: false, base: "dwg", folder: "DWG"},
+            {key: "drw", name: "Drawing", extension: ".slddrw", combined: false, base: "drw", folder: "Flat pattern drawings"},
+            {key: "dxfall", name: "DXF, all in one", extension: ".dxf", combined: true, base: "dxf", folder: "DXF"},
+            {key: "dwgall", name: "DWG, all in one", extension: ".dwg", combined: true, base: "dwg", folder: "DWG"},
+            {key: "drwall", name: "Drawing, all in one", extension: ".slddrw", combined: true, base: "drw", folder: "Flat pattern drawings"}],
         drawingFormats: [{key: "pdf", name: "PDF", extension: ".pdf", folder: "PDF"}, {key: "dxf", name: "DXF", extension: ".dxf", folder: "Drawing DXF"},
             {key: "dwg", name: "DWG", extension: ".dwg", folder: "Drawing DWG"}, {key: "edrw", name: "eDrawings", extension: ".edrw", folder: "eDrawings"}],
         dxfVersions: [{key: "R12", name: "R12"}, {key: "R2000", name: "R2000-2002"}, {key: "R2018", name: "R2018 and later"}],
+        formatOptions: [
+            {key: "stl.units", group: "STL", label: "Units", hint: "", formats: ["stl"], choices: [{value: 0, label: "Millimeters"}, {value: 3, label: "Inches"}]},
+            {key: "parasolid.version", group: "Parasolid", label: "Version", hint: "Older programs may need an older version.", formats: ["x_t", "x_b"],
+                choices: [{value: 0, label: "Latest"}, {value: 30, label: "29.0"}]}],
         presets, activePreset, scan: scan ?? scanOf([])
     };
     const sent = [];
+    const onTop = [];
     const queue = [];
     let waiting = null;
     let closed = false;
@@ -82,6 +90,7 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
         if (command === "read_settings") return JSON.parse(JSON.stringify(data));
         if (command === "next_message") return queue.length ? queue.shift() : new Promise(resolve => { waiting = resolve; });
         if (command === "cancel") { closed = true; return; }
+        if (command === "set_on_top") { onTop.push(args.on); return; }
         if (command === "send_to_host") {
             const message = JSON.parse(JSON.stringify(args.message));
             sent.push(message);
@@ -99,7 +108,7 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
     await tick();
     const rowElement = name => $$("#rows tr").find(tr => tr.cells[1].textContent === name);
     return {
-        window, $, $$, fire, tick, sent, push,
+        window, $, $$, fire, tick, sent, push, onTop,
         isClosed: () => closed,
         last: action => sent.filter(message => !action || message.Action === action).at(-1),
         names: () => $$("#rows tr").map(tr => tr.cells[1].textContent),

@@ -9,6 +9,7 @@
     <button type="button" id="refresh" class="icon-button" title="Refresh: scan the selected part or assembly again" aria-label="Refresh"><img src="icons/refresh-data.svg" alt=""></button>
     <label class="check" id="all-configurations-option" hidden title="List every configuration of this part, each exported separately"><input type="checkbox" id="all-configurations"> Every configuration</label>
     <span class="spacer"></span>
+    <button type="button" id="open-batch" title="Export several documents in one run: open ones, or a folder of parts">Batch...</button>
     <button type="button" id="open-folder" class="icon-button" title="Open the export folder" aria-label="Open the export folder"><img src="icons/folder.svg" alt=""></button>
     <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><img src="icons/settings.svg" alt=""></button>
   </header>
@@ -97,7 +98,7 @@
         <input id="flat-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for flat-pattern files. The extension is added.">
       </div>
       <span></span>
-      <p id="template-help" class="hint template-help">Fields: <code>{name}</code> <code>{config}</code> <code>{qty}</code> <code>{material}</code> <code>{description}</code> <code>{prop:Name}</code> (a drawing's come from its model); bodies and flat patterns also <code>{item}</code> <code>{thickness}</code> <code>{length}</code> <code>{width}</code>. A blank field drops the separator next to it.</p>
+      <p id="template-help" class="hint template-help">Fields: <code>{name}</code> <code>{config}</code> <code>{qty}</code> <code>{material}</code> <code>{description}</code> <code>{rev}</code> <code>{date}</code> <code>{prop:Name}</code> (a drawing's come from its model); bodies and flat patterns also <code>{item}</code> <code>{thickness}</code> <code>{length}</code> <code>{width}</code>. A blank field drops the separator next to it.</p>
 
       <label for="output-location" class="row-label">Save to</label>
       <div class="field-line">
@@ -109,6 +110,12 @@
         <button type="button" id="browse" title="Choose the folder to export to">Browse...</button>
         <label for="subfolder">Subfolder</label>
         <input id="subfolder" class="short" spellcheck="false" autocomplete="off" placeholder="(none)">
+      </div>
+
+      <label for="build-quantity" class="row-label">Build</label>
+      <div class="field-line">
+        <input id="build-quantity" class="number" type="number" min="1" max="100000" step="1" value="1" aria-describedby="build-help">
+        <span id="build-help" class="hint">of this assembly: every quantity (the table, <code>{qty}</code>, labels and the report) is multiplied by it.</span>
       </div>
     </div>
   </section>
@@ -125,6 +132,40 @@
     <button id="export" type="button" class="primary" disabled>Export</button>
   </footer>
 </div>
+
+<section id="batch-panel" class="page" hidden aria-labelledby="batch-title">
+  <header class="toolbar"><h2 id="batch-title">Batch export</h2><span class="spacer"></span><button type="button" id="close-batch">Back</button></header>
+  <div class="settings-content">
+    <div class="settings-group">
+      <p class="hint">Each document is scanned and exported in turn, with the formats rows start with (Settings), and the file names, folders, build quantity, report and zip set in the main window. Choices made in a document's own rows aren't used. Files that weren't open are opened, and closed again after.</p>
+      <fieldset>
+        <legend>Open in SolidWorks</legend>
+        <div id="batch-open" class="batch-list"></div>
+        <p id="batch-open-none" class="hint" hidden>No parts or assemblies are open.</p>
+      </fieldset>
+      <fieldset>
+        <legend>From a folder</legend>
+        <div class="batch-folder-row">
+          <button type="button" id="batch-add-folder">Add a folder...</button>
+          <label class="check"><input type="checkbox" id="batch-subfolders"> With its subfolders</label>
+          <label class="check"><input type="checkbox" id="batch-parts" checked> Parts</label>
+          <label class="check"><input type="checkbox" id="batch-assemblies" checked> Assemblies</label>
+        </div>
+        <div id="batch-files" class="batch-list"></div>
+        <p id="batch-files-note" class="hint"></p>
+      </fieldset>
+      <fieldset>
+        <legend>Progress</legend>
+        <ol id="batch-progress" class="batch-progress"></ol>
+      </fieldset>
+    </div>
+  </div>
+  <footer class="statusbar">
+    <div class="messages"><output id="batch-status" role="status"></output></div>
+    <button type="button" id="batch-stop" hidden title="Finish the document being exported, then stop">Stop</button>
+    <button type="button" id="batch-start" class="primary" disabled>Export</button>
+  </footer>
+</section>
 
 <section id="settings-panel" class="page" hidden aria-labelledby="settings-title">
   <header class="toolbar"><h2 id="settings-title">Settings</h2><span class="spacer"></span><span id="app-version" class="hint"></span><button type="button" id="close-settings">Back</button></header>
@@ -158,6 +199,12 @@
           </div>
           <p class="hint">AP214 keeps colors and is what most CAM and CAD programs expect. AP242 needs a recent SolidWorks.</p>
         </fieldset>
+        <fieldset id="format-options-set">
+          <legend>3D format options</legend>
+          <p class="hint">Each starts at SolidWorks' own setting (Tools &gt; Options &gt; System Options &gt; Export). One you choose here is used for Auto Export's files only; SolidWorks' setting is put back afterwards.</p>
+          <div id="format-options" class="format-options"></div>
+          <p id="format-options-none" class="hint" hidden>This SolidWorks didn't offer its export options to Auto Export, so its own settings are used.</p>
+        </fieldset>
         <fieldset>
           <legend>Flat patterns (DXF and DWG)</legend>
           <div class="field-row"><label for="dxf-version">File version</label><select id="dxf-version"></select></div>
@@ -169,6 +216,8 @@
           <label class="check"><input type="checkbox" data-flat-option="8"> Sketches</label>
           <label class="check"><input type="checkbox" data-flat-option="2"> Hidden edges</label>
           <label class="check"><input type="checkbox" data-flat-option="16"> Merge coplanar faces</label>
+          <label class="check"><input type="checkbox" id="plate-flats"> Give plates a flat pattern too</label>
+          <p class="hint">A plate is a body that isn't sheet metal but is flat and of one thickness, such as a plate modeled as an extrude. Its DXF or DWG is the outline of its face, with its holes. Plates have no bend lines; in a drawing, a plate is drawn looking straight at its face.</p>
           <span>When a part's flat patterns are in one file (DXF, all in one):</span>
           <label class="check"><input type="checkbox" id="label-combined"> Label each one with its Description (or cut-list item) and quantity</label>
           <p class="hint">They're laid out in rows without overlapping, with a gap of a tenth of the largest one between them.</p>
@@ -240,6 +289,11 @@
         <fieldset>
           <legend>Folders</legend>
           <label class="check"><input type="checkbox" id="folder-per-format"> Put each format in its own folder (STEP, DXF, ...)</label>
+          <details id="folder-names-box" class="sub-option">
+            <summary>Folder names</summary>
+            <p class="hint">Leave one blank for the usual name.</p>
+            <div id="folder-names" class="folder-names"></div>
+          </details>
           <span>Sort flat patterns into folders by</span>
           <label class="check sub-option"><input type="radio" name="flat-grouping" value="none"> Nothing (all together)</label>
           <label class="check sub-option"><input type="radio" name="flat-grouping" value="thickness"> Thickness</label>
@@ -263,8 +317,10 @@
         <fieldset>
           <legend>After exporting</legend>
           <label class="check"><input type="checkbox" id="open-folder-after"> Open the export folder</label>
+          <label class="check"><input type="checkbox" id="export-report"> Write a report of what was exported (a CSV file: file, quantity, material, thickness, size)</label>
+          <label class="check"><input type="checkbox" id="export-zip"> Zip the exported files, ready to send</label>
+          <p class="hint">The report and the zip are named after the document and go in the folder that holds everything exported.</p>
         </fieldset>
-        <p class="hint">Other export options, such as STL resolution and units or IGES surface type, come from SolidWorks' own Tools &gt; Options &gt; System Options &gt; Export.</p>
       </div>
       <div class="settings-group" data-settings-page="appearance" hidden>
         <fieldset>
@@ -289,6 +345,8 @@
             <option value="Trebuchet MS">Trebuchet MS</option>
             <option value="Verdana">Verdana</option>
           </select></div>
+          <label class="check"><input type="checkbox" id="keep-on-top"> Keep this window on top (of SolidWorks and other windows)</label>
+          <p class="hint">Not while exporting: SolidWorks' flat-pattern export misbehaves with a window kept above it.</p>
         </fieldset>
         <fieldset>
           <legend>Body preview</legend>
@@ -344,6 +402,8 @@
               <tr><td><code>{qty}</code></td><td>How many the scanned assembly uses (for a body or flat pattern, times the bodies in its cut-list item)</td></tr>
               <tr><td><code>{material}</code></td><td>The material assigned in SolidWorks</td></tr>
               <tr><td><code>{description}</code></td><td>The Description property (for a body or flat pattern, its cut-list item's, as Auto Cut List writes it)</td></tr>
+              <tr><td><code>{rev}</code></td><td>The Revision property (or Rev), from the cut-list item, part or drawing's model</td></tr>
+              <tr><td><code>{date}</code></td><td>Today's date, as 2026-11-22</td></tr>
               <tr><td><code>{prop:Name}</code></td><td>Any custom property, for example <code>{prop:Part Number}</code> or <code>{prop:Revision}</code></td></tr>
             </tbody>
           </table>

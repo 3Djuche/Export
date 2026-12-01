@@ -28,6 +28,8 @@ static class AddInTests
         Test("an existing file is replaced, skipped or kept with a number", Conflicts);
         Test("Open folder opens the deepest folder holding every file", CommonFolders);
         Test("settings from the window are checked and defaults fill the gaps", CleansSettings);
+        Test("saved settings missing a newer setting get its default, not off", SavedSettingsKeepDefaults);
+        Test("a drawing shows a model by its path, or by its name beside the drawing or when its path is gone", DrawingMatches);
         Test("file names drop the extension and a virtual component's assembly", FileStems);
         Test("Stop requests are recognized on the reader thread", CancelRequests);
         Test("replies carry the request number and any warnings", RepliesCarryRequest);
@@ -40,10 +42,24 @@ static class AddInTests
         Test("DXF: a turned, mirrored or millimeter file is lined up with the model", FindsPlacements);
         Test("DXF: notes are left out when a symmetric pattern could put them on the wrong bends", SkipsAmbiguousNotes);
         Test("DXF: a file without bend lines is kept as SolidWorks wrote it", NoBendLines);
+        Test("DXF: one export is enough when the model's bend lines show where the file's are", FinishesSingle);
+        Test("DXF: one export is enough for a turned file when only one placement fits", FinishesSingleTurned);
+        Test("DXF: one export isn't trusted when the bend lines could be outline edges; it asks for two", SingleFallsBack);
+        Test("export times read as seconds or minutes", Durations);
+        Test("a flat body of one thickness is a plate, with its thickness and size; a block or a stepped body isn't", FindsPlates);
+        Test("plate sizes are written in the part's units", PlateLengths);
         Test("DXF: bend note text drops what SolidWorks didn't report", NoteTexts);
+        Test("the export report is a CSV with each file's details, safe for spreadsheets", WritesReport);
+        Test("the zip holds the files under their folders", WritesZip);
+        Test("SolidWorks' option values read as words and Parasolid versions", OptionLabels);
+        Test("a batch folder lists its parts and assemblies, with subfolders when asked", ListsModelFiles);
+        Test("a bend line belongs to the bend whose faces hold it, the smallest when they nest", BendsByPlace);
         Test("DXF: a part's flat patterns are combined side by side, labeled, without overlapping", CombinesFlatPatterns);
         Test("DXF: combining keeps arcs drawn with a downward extrusion in place", CombinesMirroredArcs);
         Test("DXF: the layout fills rows and never overlaps", LaysOutRows);
+        Test("DXF: a polyline's arcs count toward its size, so they don't overlap the next pattern", CombinesBulges);
+        Test("DXF: the combined file's extents cover every pattern", CombinedExtents);
+        Test("DXF: labels wider than their patterns get room, so they don't run into each other", LabelsDontOverlap);
 
         Console.WriteLine();
         Console.WriteLine(passes + " passed, " + failures + " failed.");
@@ -94,6 +110,166 @@ static class AddInTests
         Equal(@"C:\Jobs\Exports", Call("CommonFolder", new List<string> { @"C:\Jobs\Exports\STEP", @"C:\Jobs\exports\DXF\0.06" }));
         Equal(@"C:\", Call("CommonFolder", new List<string> { @"C:\Jobs", @"C:\Other" }));
         Equal("", Call("CommonFolder", new List<string> { @"C:\Jobs", @"D:\Jobs" }));
+    }
+
+    static void WritesReport()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var results = new List<Dictionary<string, object>> {
+                new Dictionary<string, object> { { "status", "ok" }, { "file", Path.Combine(folder, "DXF", "Bracket.dxf") }, { "message", "" }, { "seconds", 2.4 } },
+                new Dictionary<string, object> { { "status", "failed" }, { "file", Path.Combine(folder, "STEP", "Odd, name.step") }, { "message", "SolidWorks couldn't export it." } }
+            };
+            var details = new List<string[]> {
+                new[] { "Flat pattern", "DXF", "Bracket", "Default", "Cut-List-Item1", "BRACKET 11 GA", "8", "AISI 304", "0.12", "6.5", "4.25" },
+                new[] { "3D", "STEP", "=HYPERLINK(1)", "Default", "", "PLATE 6\" SQ", "-1", "", "", "", "" }
+            };
+            string path = (string)Call("WriteReport", folder, "Frame.SLDASM", results, details);
+            Equal(Path.Combine(folder, "Frame export report.csv"), path);
+            var bytes = File.ReadAllBytes(path);
+            True(bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "starts with a UTF-8 byte-order mark");
+            var lines = File.ReadAllLines(path);
+            Equal(3, lines.Length);
+            Equal("File,Folder,Status,Kind,Format,Part,Configuration,Item,Description,Quantity,Material,Thickness,Length,Width,Note,Seconds", lines[0]);
+            Equal("Bracket.dxf," + Path.Combine(folder, "DXF") + ",ok,Flat pattern,DXF,Bracket,Default,Cut-List-Item1,BRACKET 11 GA,8,AISI 304,0.12,6.5,4.25,,2.4", lines[1]);
+            // Commas and quotes are quoted, quotes doubled (a file name can't hold quotes on Windows, so a Description
+            // does here); a formula is made text; a negative number stays a number.
+            True(lines[2].StartsWith("\"Odd, name.step\","), "quoted name: " + lines[2]);
+            True(lines[2].Contains(",\"PLATE 6\"\" SQ\","), "quotes doubled: " + lines[2]);
+            True(lines[2].Contains(",'=HYPERLINK(1),"), "formula made text: " + lines[2]);
+            True(lines[2].Contains(",-1,"), "number kept: " + lines[2]);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    static void WritesZip()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(folder, "DXF"));
+        Directory.CreateDirectory(Path.Combine(folder, "STEP"));
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "DXF", "Bracket.dxf"), "dxf");
+            File.WriteAllText(Path.Combine(folder, "STEP", "Frame.step"), "step");
+            File.WriteAllText(Path.Combine(folder, "Old.step"), "not this one");
+            string path = (string)Call("WriteZip", folder, "Frame.SLDASM",
+                new List<string> { Path.Combine(folder, "DXF", "Bracket.dxf"), Path.Combine(folder, "STEP", "Frame.step"), Path.Combine(folder, "Missing.step") });
+            Equal(Path.Combine(folder, "Frame export.zip"), path);
+            var names = ZipNames(path);
+            Equal("DXF/Bracket.dxf,STEP/Frame.step", String.Join(",", names.OrderBy(name => name)));
+            True(!File.Exists(path + ".partial"), "no partial file left");
+            // Again: replaced, not added to.
+            Call("WriteZip", folder, "Frame.SLDASM", new List<string> { Path.Combine(folder, "STEP", "Frame.step") });
+            Equal("STEP/Frame.step", String.Join(",", ZipNames(path)));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    static List<string> ZipNames(string path)
+    {
+        // Central directory entries: signature 0x02014b50, name length at +28, name at +46.
+        var bytes = File.ReadAllBytes(path);
+        var names = new List<string>();
+        for (int i = 0; i + 46 < bytes.Length; i++)
+        {
+            if (bytes[i] != 0x50 || bytes[i + 1] != 0x4b || bytes[i + 2] != 0x01 || bytes[i + 3] != 0x02) continue;
+            int length = bytes[i + 28] | (bytes[i + 29] << 8);
+            names.Add(Encoding.UTF8.GetString(bytes, i + 46, length));
+        }
+        return names;
+    }
+
+    static void ListsModelFiles()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(folder, "Sub"));
+        try
+        {
+            foreach (var name in new[] { "Bracket.SLDPRT", "Frame.SLDASM", "Frame.SLDDRW", "~$Bracket.SLDPRT", "notes.txt", Path.Combine("Sub", "Leg.sldprt") })
+                File.WriteAllText(Path.Combine(folder, name), "");
+            var method = main.GetMethod("ModelFiles", Any);
+            var arguments = new object[] { folder, false, null };
+            var files = ((List<string>)method.Invoke(null, arguments)).Select(Path.GetFileName).ToList();
+            Equal("Bracket.SLDPRT,Frame.SLDASM", String.Join(",", files));
+            Equal(false, arguments[2]);
+            arguments = new object[] { folder, true, null };
+            files = ((List<string>)method.Invoke(null, arguments)).Select(file => file.Substring(folder.Length + 1)).ToList();
+            Equal("Bracket.SLDPRT,Frame.SLDASM," + Path.Combine("Sub", "Leg.sldprt"), String.Join(",", files));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    static void OptionLabels()
+    {
+        Equal("29.0", Call("ParasolidVersion", "swParasolidOutputVersion_290"));
+        Equal("12.1", Call("ParasolidVersion", "swParasolidOutputVersion_121"));
+        Equal("Latest", Call("ParasolidVersion", "swParasolidOutputVersion_latest"));
+        Equal("Fine", Call("Words", "Fine"));
+        Equal("Trimmed surfaces", Call("Words", "TrimmedSurfaces"));
+        Equal("Manifold solid", Call("Words", "Manifold_Solid"));
+    }
+
+    static void BendsByPlace()
+    {
+        // Two bend strips across a flat plate (meters), and a big box around the whole part.
+        var boxes = new List<double[]> {
+            new[] { 0.10, 0.0, 0.0, 0.11, 0.2, 0.002 },
+            new[] { 0.30, 0.0, 0.0, 0.31, 0.2, 0.002 },
+            new[] { 0.0, 0.0, 0.0, 0.5, 0.2, 0.002 },
+            null };
+        Equal(0, Call("BendAt", boxes, new[] { 0.105, 0.1, 0.001 }, 1e-4));
+        Equal(1, Call("BendAt", boxes, new[] { 0.305, 0.05, 0.002 }, 1e-4));
+        // On the strip's edge, within the tolerance.
+        Equal(1, Call("BendAt", boxes, new[] { 0.31005, 0.05, 0.001 }, 1e-4));
+        Equal(2, Call("BendAt", boxes, new[] { 0.2, 0.1, 0.001 }, 1e-4));
+        Equal(-1, Call("BendAt", boxes, new[] { 0.7, 0.1, 0.001 }, 1e-4));
+    }
+
+    static void DrawingMatches()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string original = Path.Combine(root, "Job 100"), copy = Path.Combine(root, "Job 100 copy"), other = Path.Combine(root, "Library");
+        foreach (var folder in new[] { original, copy, other }) Directory.CreateDirectory(folder);
+        try
+        {
+            foreach (var folder in new[] { original, copy, other }) File.WriteAllText(Path.Combine(folder, "Bracket.SLDPRT"), "");
+            Func<string, string, string, object> shows = (reference, model, drawing) => Call("Shows", reference, model, drawing);
+            string originalPart = Path.Combine(original, "Bracket.SLDPRT");
+            // The drawing's own part.
+            Equal(true, shows(originalPart, originalPart, Path.Combine(original, "Bracket.SLDDRW")));
+            // A copied project folder: its drawing still records the original's path, but SolidWorks opens the copy
+            // beside it, so it's the copy's drawing.
+            Equal(true, shows(originalPart, Path.Combine(copy, "Bracket.SLDPRT"), Path.Combine(copy, "Bracket.SLDDRW")));
+            // A same-named part in some other folder, while the recorded one is still there: a different model.
+            Equal(false, shows(originalPart, Path.Combine(other, "Bracket.SLDPRT"), Path.Combine(copy, "Bracket.SLDDRW")));
+            // The recorded part is gone (moved): the name decides.
+            Equal(true, shows(Path.Combine(root, "Gone", "Bracket.SLDPRT"), Path.Combine(other, "Bracket.SLDPRT"), Path.Combine(copy, "Bracket.SLDDRW")));
+            // A different name never matches.
+            Equal(false, shows(Path.Combine(original, "Plate.SLDPRT"), originalPart, Path.Combine(original, "Bracket.SLDDRW")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    static void SavedSettingsKeepDefaults()
+    {
+        var type = Nested("ExportSettings");
+        var fromJson = type.GetMethod("FromJson", Any);
+        // Saved by a build that had none of the bend-line, label or folder settings yet, with one setting turned off.
+        var saved = fromJson.Invoke(null, new object[] { "{\"PartFormats\":\"step,stl\",\"UncheckToolbox\":false,\"StepAP\":242,\"Unknown\":1}" });
+        var clean = Invoke(saved, "Clean");
+        Equal("step,stl", Get(clean, "PartFormats"));
+        Equal(242, Get(clean, "StepAP"));
+        Equal(false, Get(clean, "UncheckToolbox"));
+        Equal(true, Get(clean, "LabelCombined"));
+        Equal(true, Get(clean, "BendStyling"));
+        Equal(true, Get(clean, "IncludeSubassemblies"));
+        Equal(true, Get(clean, "FolderPerFormat"));
+        Equal(25, Get(clean, "BendLineweight"));
+        Equal(1 | 4, Get(clean, "FlatOptions"));
+        Equal(3.0, Get(clean, "BendNoteHeight"));
+        Equal(null, fromJson.Invoke(null, new object[] { "[1, 2]" }));
     }
 
     static void CleansSettings()
@@ -249,6 +425,148 @@ static class AddInTests
         if (bends != null) foreach (var bend in bends) list.Add(bend);
         var messages = (List<string>)type.GetMethod("Finish", Any).Invoke(null, new object[] { without, with, output, style, bends == null ? null : list });
         return new KeyValuePair<string, List<string>>(output, messages);
+    }
+
+    // Runs FinishSingle on one file made here (inches); returns the output path and its messages (null: export twice).
+    static KeyValuePair<string, List<string>> Single(IEnumerable<double[]> fileLines, Action<object> setStyle, IEnumerable<object> bends)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string with = Path.Combine(folder, "with.dxf"), output = Path.Combine(folder, "out.dxf");
+        File.WriteAllText(with, DxfFile(true, fileLines, 0x40));
+        var type = addIn.GetType("AutoExport.DxfBendLines", true);
+        var style = Activator.CreateInstance(addIn.GetType("AutoExport.BendStyle", true), true);
+        if (setStyle != null) setStyle(style);
+        var lineType = addIn.GetType("AutoExport.BendLine", true);
+        var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
+        foreach (var bend in bends) list.Add(bend);
+        var messages = (List<string>)type.GetMethod("FinishSingle", Any).Invoke(null, new object[] { with, output, style, list });
+        return new KeyValuePair<string, List<string>>(output, messages);
+    }
+
+    static void FinishesSingle()
+    {
+        var bends = new[] {
+            Bend(2 * Inch, 0, 2 * Inch, 4 * Inch, 1, 90, 0.03 * Inch, "Bend1"),
+            Bend(4 * Inch, 0, 4 * Inch, 4 * Inch, 2, 45, 0.03 * Inch, "Bend2") };
+        var result = Single(Outline.Concat(BendLines), style => SetField(style, "Notes", true), bends);
+        True(result.Value != null, "one export was enough");
+        Equal(0, result.Value.Count);
+        var lines = Items(result.Key).Where(item => item.Type == "LINE").ToList();
+        Equal(2, lines.Count(line => line.Get(8) == "BEND"));
+        Equal(4, lines.Count(line => line.Get(8) == "0"));
+        var notes = Items(result.Key).Where(item => item.Type == "TEXT").ToList();
+        Equal("UP 90%%d R0.030", notes[0].Get(1));
+        Equal("DOWN 45%%d R0.030", notes[1].Get(1));
+    }
+
+    static void FinishesSingleTurned()
+    {
+        // The model's bend lines (one short, one long, so only one placement fits), and the file: turned 90 degrees and moved.
+        var bends = new[] {
+            Bend(1 * Inch, 0, 1 * Inch, 2 * Inch, 1, 90, 0.03 * Inch, "Bend1"),
+            Bend(3 * Inch, 0, 3 * Inch, 4 * Inch, 1, 90, 0.03 * Inch, "Bend2") };
+        Func<double, double, double[]> map = (x, y) => new[] { -y + 10, x + 5 };
+        Func<double[], double[]> turn = line => { var a = map(line[0], line[1]); var b = map(line[2], line[3]); return new[] { a[0], a[1], b[0], b[1] }; };
+        var outline = new[] { new[] { 0.0, 0, 6, 0 }, new[] { 6.0, 0, 6, 4 }, new[] { 6.0, 4, 0, 4 }, new[] { 0.0, 4, 0, 0 } }.Select(turn);
+        var file = outline.Concat(new[] { new[] { 1.0, 0, 1, 2 }, new[] { 3.0, 0, 3, 4 } }.Select(turn)).ToList();
+        var result = Single(file, null, bends);
+        True(result.Value != null, "one export was enough");
+        Equal(2, Items(result.Key).Count(item => item.Type == "LINE" && item.Get(8) == "BEND"));
+    }
+
+    static void SingleFallsBack()
+    {
+        // One bend line as long as the outline's sides, in a file moved from the model: it could be any of them.
+        var bends = new[] { Bend(2 * Inch, 0, 2 * Inch, 4 * Inch, 1, 90, 0.03 * Inch, "Bend1") };
+        var file = Outline.Concat(new[] { new[] { 2.0, 0, 2, 4 } }).Select(line => new[] { line[0] + 7, line[1] + 3, line[2] + 7, line[3] + 3 });
+        var result = Single(file, null, bends);
+        True(result.Value == null, "asks for a second export");
+    }
+
+    // ---------- Plates: a body and its faces as SolidWorks gives them, read late bound ----------
+
+    public sealed class FakeCurve { public bool Line = true; public bool IsLine() { return Line; } }
+    public sealed class FakeVertex { public double[] Point; public object GetPoint() { return Point; } }
+    public sealed class FakeEdge
+    {
+        public FakeVertex Start, End;
+        public object GetStartVertex() { return Start; }
+        public object GetEndVertex() { return End; }
+        public object GetCurve() { return new FakeCurve(); }
+    }
+    public sealed class FakeSurface
+    {
+        public double[] Parameters;
+        public bool IsPlane() { return Parameters != null; }
+        public object PlaneParams { get { return Parameters; } }
+    }
+    public sealed class FakeFace
+    {
+        public FakeSurface Surface; public double Area; public object[] Edges = new object[0]; public float[] Triangles;
+        public object GetSurface() { return Surface; }
+        public bool FaceInSurfaceSense() { return true; }
+        public double GetArea() { return Area; }
+        public object GetEdges() { return Edges; }
+        public object GetTessTriangles(bool noConversion) { return Triangles; }
+    }
+    public sealed class FakeBody
+    {
+        public object[] Faces; public double Volume; public bool Sheet;
+        public bool IsSheetMetal() { return Sheet; }
+        public object GetFaces() { return Faces; }
+        public object GetMassProperties(double density) { return new[] { 0.0, 0, 0, Volume, 0, 0 }; }
+    }
+
+    // A box `x` by `y` by `z`, lying on the XY plane: its top face has edges and a tessellation; the sides are planes too.
+    static FakeBody Box(double x, double y, double z, double volume = double.NaN)
+    {
+        Func<double, double, double, FakeVertex> at = (a, b, c) => new FakeVertex { Point = new[] { a, b, c } };
+        var corners = new[] { at(0, 0, z), at(x, 0, z), at(x, y, z), at(0, y, z) };
+        var top = new FakeFace {
+            Surface = new FakeSurface { Parameters = new[] { 0.0, 0, 1, 0, 0, z } }, Area = x * y,
+            Edges = Enumerable.Range(0, 4).Select(i => (object)new FakeEdge { Start = corners[i], End = corners[(i + 1) % 4] }).ToArray(),
+            Triangles = new[] { 0f, 0, (float)z, (float)x, 0, (float)z, (float)x, (float)y, (float)z, 0, 0, (float)z, (float)x, (float)y, (float)z, 0, (float)y, (float)z }
+        };
+        Func<double[], double, FakeFace> side = (parameters, area) => new FakeFace { Surface = new FakeSurface { Parameters = parameters }, Area = area };
+        var faces = new object[] {
+            top, side(new[] { 0.0, 0, -1, 0, 0, 0 }, x * y),
+            side(new[] { 1.0, 0, 0, x, 0, 0 }, y * z), side(new[] { -1.0, 0, 0, 0, 0, 0 }, y * z),
+            side(new[] { 0.0, 1, 0, 0, y, 0 }, x * z), side(new[] { 0.0, -1, 0, 0, 0, 0 }, x * z) };
+        return new FakeBody { Faces = faces, Volume = double.IsNaN(volume) ? x * y * z : volume };
+    }
+
+    static void FindsPlates()
+    {
+        var plate = Call("Plate", Box(0.15, 0.1, 0.0125));
+        True(plate != null, "a 150 x 100 x 12.5 mm plate");
+        Equal(0.0125, (double)GetField(plate, "Thickness"), 1e-9);
+        // The size comes from SolidWorks' tessellation, which is in single precision.
+        Equal(0.15, (double)GetField(plate, "Length"), 1e-6);
+        Equal(0.1, (double)GetField(plate, "Width"), 1e-6);
+        var origin = (double[])GetField(plate, "Origin");
+        Equal(0.0125, origin[2], 1e-9);
+        // A long bar on its side reads the same way round: length the longer side.
+        var bar = Call("Plate", Box(0.05, 0.9, 0.006));
+        Equal(0.9, (double)GetField(bar, "Length"), 1e-6);
+        True(Call("Plate", Box(0.05, 0.05, 0.05)) == null, "a cube isn't a plate");
+        True(Call("Plate", Box(0.15, 0.1, 0.0125, 0.15 * 0.1 * 0.0125 * 0.8)) == null, "a body with a step or pocket isn't");
+        var sheet = Box(0.15, 0.1, 0.0125); sheet.Sheet = true;
+        True(Call("Plate", sheet) == null, "sheet metal has its own flat pattern");
+    }
+
+    static void PlateLengths()
+    {
+        Equal("0.500", Call("FormatLength", 0.0127, 3, 3));
+        Equal("12.70", Call("FormatLength", 0.0127, 0, 2));
+        Equal("1.27", Call("FormatLength", 0.0127, 1, 2));
+    }
+
+    static void Durations()
+    {
+        Equal("8.4 s", Call("Duration", 8.44));
+        Equal("42 s", Call("Duration", 42.2));
+        Equal("3 min 12 s", Call("Duration", 192.0));
     }
 
     static object Bend(double x1, double y1, double x2, double y2, int direction, double angle, double radius, string name)
@@ -468,6 +786,81 @@ static class AddInTests
         Equal(0, items.Count(item => item.Type == "TEXT"));
     }
 
+    static void CombinesBulges()
+    {
+        // Closed lightweight polylines: a 4 x 2 rectangle whose right side is a half circle bulging out to x = 5, and
+        // the same shape drawn clockwise with its left side bulging out to x = -1.
+        Func<string, string> polyline = vertices => "  0\r\nLWPOLYLINE\r\n  5\r\n90\r\n330\r\n1F\r\n100\r\nAcDbEntity\r\n  8\r\n0\r\n" +
+            "100\r\nAcDbPolyline\r\n 90\r\n4\r\n 70\r\n1\r\n" + vertices;
+        string right = polyline(" 10\r\n0.0\r\n 20\r\n0.0\r\n 10\r\n4.0\r\n 20\r\n0.0\r\n 42\r\n1.0\r\n 10\r\n4.0\r\n 20\r\n2.0\r\n 10\r\n0.0\r\n 20\r\n2.0\r\n");
+        string left = polyline(" 10\r\n0.0\r\n 20\r\n0.0\r\n 42\r\n-1.0\r\n 10\r\n0.0\r\n 20\r\n2.0\r\n 10\r\n4.0\r\n 20\r\n2.0\r\n 10\r\n4.0\r\n 20\r\n0.0\r\n");
+        var dxf = addIn.GetType("AutoExport.DxfBendLines", true);
+        foreach (var test in new[] { new { Shape = right, Box = new[] { 0.0, 0.0, 5.0, 2.0 } }, new { Shape = left, Box = new[] { -1.0, 0.0, 4.0, 2.0 } } })
+        {
+            string path = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N") + ".dxf");
+            File.WriteAllText(path, FlatFile(1, 0, 1, 1, "0", 0x20, test.Shape));
+            try
+            {
+                var document = dxf.GetMethod("Read", Any).Invoke(null, new object[] { path });
+                var box = (double[])dxf.GetMethod("Box", Any).Invoke(null, new[] { document });
+                for (int i = 0; i < 4; i++) Equal(test.Box[i], box[i], 0.01);
+            }
+            finally { File.Delete(path); }
+        }
+    }
+
+    static void LabelsDontOverlap()
+    {
+        // Three narrow strips with long labels, as a shelf's brackets would have.
+        var labels = new[] { "BRACKET 0.060 X 1.250 X 4.000  QTY 12", "BRACKET 0.060 X 1.250 X 6.000  QTY 8", "GUSSET 0.060  QTY 24" };
+        var items = CombineFiles(new[] { FlatFile(0, 0, 1, 4, "0", 0x20), FlatFile(0, 0, 1, 6, "0", 0x20), FlatFile(0, 0, 1, 2, "0", 0x20) }, labels);
+        var texts = items.Where(item => item.Type == "TEXT").ToList();
+        Equal(3, texts.Count);
+        var width = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("LabelWidth", Any);
+        Func<DxfEntity, double[]> span = text => {
+            double x = Double.Parse(text.Get(11), CultureInfo.InvariantCulture), y = Double.Parse(text.Get(21), CultureInfo.InvariantCulture);
+            double height = Double.Parse(text.Get(40), CultureInfo.InvariantCulture);
+            double half = (double)width.Invoke(null, new object[] { text.Get(1), height }) / 2;
+            return new[] { x - half, y, x + half, y + height };
+        };
+        var spans = texts.Select(span).ToList();
+        for (int a = 0; a < spans.Count; a++)
+            for (int b = a + 1; b < spans.Count; b++)
+                True(spans[a][2] < spans[b][0] || spans[b][2] < spans[a][0] || spans[a][3] < spans[b][1] || spans[b][3] < spans[a][1],
+                    "labels " + a + " and " + b + " overlap");
+        // And no label runs into another pattern.
+        var lines = items.Where(item => item.Type == "LINE").ToList();
+        var boxes = new[] { BoxOf(lines.Take(4)), BoxOf(lines.Skip(4).Take(4)), BoxOf(lines.Skip(8)) };
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+                if (a != b)
+                    True(spans[a][2] < boxes[b][0] || boxes[b][2] < spans[a][0] || spans[a][3] < boxes[b][1] || boxes[b][3] < spans[a][1],
+                        "label " + a + " runs into pattern " + b);
+    }
+
+    static void CombinedExtents()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var paths = new List<string>();
+        var files = new[] { FlatFile(0, 0, 6, 4, "0", 0x20), FlatFile(0, 0, 3, 8, "0", 0x20) };
+        for (int i = 0; i < files.Length; i++) { string path = Path.Combine(folder, i + ".dxf"); File.WriteAllText(path, files[i]); paths.Add(path); }
+        string output = Path.Combine(folder, "all.dxf");
+        addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Combine", Any).Invoke(null, new object[] { paths, new List<string> { "", "" }, output });
+        var lines = File.ReadAllLines(output);
+        Func<string, int, double> header = (name, code) => {
+            int at = Array.IndexOf(lines, name);
+            for (int i = at + 1; i + 1 < lines.Length; i += 2)
+                if (lines[i].Trim() == code.ToString()) return Double.Parse(lines[i + 1], CultureInfo.InvariantCulture);
+            return Double.NaN;
+        };
+        var box = BoxOf(Items(output).Where(item => item.Type == "LINE"));
+        Equal(box[0], header("$EXTMIN", 10), 1e-9);
+        Equal(box[1], header("$EXTMIN", 20), 1e-9);
+        Equal(box[2], header("$EXTMAX", 10), 1e-9);
+        Equal(box[3], header("$EXTMAX", 20), 1e-9);
+    }
+
     static void LaysOutRows()
     {
         var layout = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Layout", Any);
@@ -562,6 +955,7 @@ static class AddInTests
     static void SetField(object target, string name, object value) { FieldOf(target, name).SetValue(target, value); }
     static void Set(object target, string name, object value) { target.GetType().GetProperty(name, Any).SetValue(target, value, null); }
     static object Get(object target, string name) { return target.GetType().GetProperty(name, Any).GetValue(target, null); }
+    static object GetField(object target, string name) { return target.GetType().GetField(name, Any).GetValue(target); }
 
     static object NewSession()
     {
