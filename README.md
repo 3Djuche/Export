@@ -28,6 +28,10 @@ two work together: flat-pattern file names can use the Description that Auto Cut
 - **Flat patterns:** one DXF or DWG per sheet-metal cut-list item, at 1:1 straight from the part (no drawing), with
   bend lines, forming tools, sketches and the rest as you choose, in the DXF/DWG version your cutting software needs.
   Optionally, plates that aren't sheet metal (flat bodies of one thickness) get one too: the outline of their face.
+- **Export in background:** long exports run in a hidden SolidWorks of their own, which is restarted and carries on if
+  it crashes, while your SolidWorks stays free.
+- **Overnight exports:** **Tonight** adds an export to a list that a Windows scheduled task runs in the background at
+  the time you set, one export after another; **Overnight...** shows what's waiting and how the last ones went.
   Multibody sheet metal exports one file per body, or all of a part's flat patterns in one file: a DXF laid out side by
   side without overlapping and labeled with their quantities, or a DWG made from a flat-pattern drawing of them all. In DXF files, bend lines go on their own layer with your color,
   line type and line weight, and each bend can get a note (UP 90° R0.030).

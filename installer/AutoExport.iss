@@ -56,6 +56,7 @@ Type: files; Name: "{app}\SolidWorks.Interop.*.dll"
 [Files]
 Source: "..\build\AutoExport.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\auto-export-window.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\AutoExport.Worker.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icons\addin\*.png"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
@@ -71,6 +72,10 @@ Name: "{group}\Uninstall Auto Export"; Filename: "{uninstallexe}"
 ; written by reg.exe run as the user who started setup, into their own registry.
 Filename: "{sys}\reg.exe"; Parameters: "add ""HKCU\Software\SolidWorks\AddInsStartup\{#AddInGuid}"" /ve /t REG_DWORD /d 1 /f"; Flags: runasoriginaluser runhidden waituntilterminated; Tasks: startup
 Filename: "{#GuideUrl}"; Description: "Open the user guide"; Flags: postinstall shellexec skipifsilent unchecked nowait
+
+[UninstallRun]
+; The overnight exports' scheduled task (created by the add-in the first time Tonight is used), if there is one.
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export overnight"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteOvernightTask"
 
 [Messages]
 FinishedLabel=Auto Export is installed. Open SolidWorks and choose Tools > Auto Export > Export Files.%n%nIf it isn't there, check Auto Export under Tools > Add-Ins.

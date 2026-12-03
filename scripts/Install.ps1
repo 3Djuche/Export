@@ -16,6 +16,7 @@ $destination = Join-Path $env:ProgramFiles 'Auto Export for SolidWorks'
 $dll = Join-Path $destination 'AutoExport.dll'
 $regAsm = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'
 $uiName = 'auto-export-window.exe'
+$workerName = 'AutoExport.Worker.exe'
 $interop = @('sldworks', 'swconst', 'swpublished') | ForEach-Object { "SolidWorks.Interop.$_.dll" }
 
 if ($Uninstall) {
@@ -28,11 +29,14 @@ if ($Uninstall) {
         Get-ChildItem -LiteralPath $iconFolder -Filter 'auto-export_*.png' -File | Remove-Item
         if (-not (Get-ChildItem -LiteralPath $iconFolder -Force)) { Remove-Item -LiteralPath $iconFolder }
     }
-    foreach ($name in ($interop + $uiName + 'AutoExport.dll')) {
+    foreach ($name in ($interop + $uiName + $workerName + 'AutoExport.dll')) {
         $path = Join-Path $destination $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
     if ((Test-Path -LiteralPath $destination) -and -not (Get-ChildItem -LiteralPath $destination -Force)) { Remove-Item -LiteralPath $destination }
+    # The overnight exports' scheduled task, if the add-in created one.
+    & schtasks.exe /Query /TN 'Auto Export overnight' *> $null
+    if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN 'Auto Export overnight' /F | Out-Null }
     Write-Host 'Auto Export was uninstalled.'
     return
 }
@@ -40,7 +44,8 @@ if ($Uninstall) {
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'build\AutoExport.dll'
 $ui = Join-Path $root "build\$uiName"
-foreach ($path in @($source, $ui, $regAsm)) {
+$worker = Join-Path $root "build\$workerName"
+foreach ($path in @($source, $ui, $worker, $regAsm)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required file missing: $path (run Build.cmd first)" }
 }
 # Normally the add-in has SolidWorks' API types built in and needs no interop DLLs. If Build.ps1 had to reference
@@ -61,7 +66,7 @@ foreach ($name in $interop) {
     $path = Join-Path $destination $name
     if (($referenced -notcontains $name) -and (Test-Path -LiteralPath $path)) { Remove-Item -LiteralPath $path }
 }
-Copy-Item -LiteralPath (@($source, $ui) + $dependencies) -Destination $destination -Force
+Copy-Item -LiteralPath (@($source, $ui, $worker) + $dependencies) -Destination $destination -Force
 $iconDestination = Join-Path $destination 'icons'
 New-Item -ItemType Directory -Path $iconDestination -Force | Out-Null
 Copy-Item -LiteralPath $icons.FullName -Destination $iconDestination -Force

@@ -340,6 +340,41 @@ STEP". The Export bar shows the preset in use, and "(changed)" once you change s
 - **Save current settings as preset**, **Load**, **Rename** and **Delete** work on the list.
 - **Export to file** and **Import from file** move presets between computers.
 
+## Exporting in the background
+
+**In background** (beside Export) runs the same export in a SolidWorks of its own, out of sight, so your SolidWorks
+stays free to work in while it runs. It's meant for long exports, such as an assembly's dozens of flat patterns:
+
+- It starts SolidWorks hidden, opens the document you scanned (as saved on disk, in the same configuration), reads it as
+  the window did, and writes the same files, with the same names, folders, bend lines and notes, report and zip.
+- It starts a fresh SolidWorks every 12 parts, and if that SolidWorks closes or stops responding, it starts it again
+  and carries on from the file it was on. A file that SolidWorks closes on twice is marked failed and left.
+- Progress shows in the window as usual; **Stop** stops it after the file being written.
+- It exports the files as they're saved: save your changes first (it says which documents have unsaved changes).
+- It's a second SolidWorks session while it runs. That's usually fine with a standalone license; a network license
+  may take a second seat.
+- Starting SolidWorks and opening the assembly take a minute or two before the first file, and again at each fresh
+  start.
+
+## Overnight exports
+
+**Tonight** (beside In background) adds the export to the overnight exports instead of running it now. At the time set
+under **Overnight...** (toolbar), Windows starts the background export, which runs every waiting export one after
+another, each just as **In background** would.
+
+- Set the start time under **Overnight... > Start at** and click **Set time**. It's 10:00 PM until you change it. The
+  first Tonight (or Set time) creates a Windows scheduled task, **Auto Export overnight**, which runs every night at
+  that time and ends at once when nothing is waiting.
+- Leave the computer on and stay signed in. A locked screen is fine, and a computer that's asleep is woken for it. A
+  computer that's off or signed out at that time skips that night; the exports wait for the next.
+- Each export uses the files as they're saved on disk when it runs, so you can keep working and saving after clicking
+  Tonight. Save before you leave: unsaved changes aren't exported.
+- **Overnight...** lists what's waiting (with **Remove**), what's running now and how far it is, and how the last
+  exports went: the files written, any that failed and why, and **Open folder**. **Run now** starts the waiting
+  exports straight away, in the background.
+- Exports added while the overnight run is going are picked up by it.
+- The report and zip are written as usual. The export folder doesn't open on its own overnight.
+
 ## Troubleshooting
 
 **SolidWorks closes or stops partway through an export.** Auto Export writes each step of the last export to

@@ -26,6 +26,10 @@ if ($LASTEXITCODE) {
     & $compiler @common ($interop | ForEach-Object { "/reference:$_" }) $source
     if ($LASTEXITCODE) { throw 'SolidWorks add-in compilation failed.' }
 }
+# The background export program: a small .exe that runs an export in a SolidWorks of its own (addin\Background.cs).
+$worker = Join-Path $out 'AutoExport.Worker.exe'
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$worker" "/reference:$dll" ($interop | ForEach-Object { "/reference:$_" }) (Join-Path $root 'worker\Worker.cs')
+if ($LASTEXITCODE) { throw 'Background export program compilation failed.' }
 # The window's icons are edited in icons\window. The window can only load files from window\ui, so they're
 # copied into window\ui\icons for each build (that folder is build output, emptied first so removed icons don't
 # linger). The busy pointer is the loading icon at 32 px, the size Windows uses for pointers.

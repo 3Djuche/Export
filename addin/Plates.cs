@@ -211,8 +211,13 @@ namespace AutoExport
         private static void WritePlate(IModelDoc2 model, IPartDoc part, PlateInfo plate, string name, string file)
         {
             var alignment = plate.Origin.Concat(plate.XAxis).Concat(plate.YAxis).Concat(plate.Normal).ToArray();
-            foreach (var aligned in new object[] { alignment, null })
+            // Lined up, then as SolidWorks places it; then both again with the part in a window of its own, should it
+            // be exported where an assembly has it loaded.
+            var tries = new List<object> { alignment, null };
+            for (int i = 0; i < tries.Count; i++)
             {
+                var aligned = tries[i];
+                if (i == 2 && !EnsureWindow(model)) break;
                 model.ClearSelection2(true);
                 try
                 {
@@ -227,6 +232,7 @@ namespace AutoExport
                     if (ok && File.Exists(file)) return;
                 }
                 finally { model.ClearSelection2(true); }
+                if (i == 1 && tries.Count == 2) { tries.Add(alignment); tries.Add(null); }
             }
             throw new InvalidOperationException("SolidWorks couldn't export the face of " + name + ".");
         }
@@ -234,8 +240,12 @@ namespace AutoExport
         // The plate a flat-pattern item names (a cut-list item of plates, or a plate body), or null when it isn't one.
         private static PlateInfo PlateFor(IModelDoc2 model, IPartDoc part, string item)
         {
-            if (String.IsNullOrEmpty(item) || SheetMetalItems(model).Any(candidate => candidate.Feature.Name == item)) return null;
-            return Plate(FindBody(model, part, item));
+            if (String.IsNullOrEmpty(item)) return null;
+            ExportLog.Note("    is " + item + " sheet metal or a plate?");
+            if (SheetMetalItems(model).Any(candidate => candidate.Feature.Name == item)) return null;
+            var body = FindBody(model, part, item);
+            ExportLog.Note("    reading the faces of " + item + (body == null ? " (no body found)" : ""));
+            return Plate(body);
         }
 
         private static double Dot(double[] a, double[] b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }

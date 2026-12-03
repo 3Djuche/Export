@@ -1129,6 +1129,9 @@ function updateControls() {
     const exportButton = $("#export");
     exportButton.textContent = count ? "Export " + count + (count === 1 ? " file" : " files") : "Export";
     exportButton.disabled = busy || !scan.document || count === 0 || planned.errors.length > 0;
+    $("#export-background").disabled = exportButton.disabled;
+    $("#export-tonight").disabled = exportButton.disabled;
+    $("#open-overnight").disabled = busy;
     const status = $("#status");
     status.textContent = scan.document ? planned.errors.join(" ") : "";
     if (!planned.errors.length && scan.document && rows.length && count === 0)
@@ -1249,7 +1252,8 @@ function handlePush(message) {
         progress.hidden = false;
         progress.max = message.total;
         progress.value = message.done;
-        setHostStatus("Exported " + message.done + " of " + message.total + (message.file ? ": " + message.file.split("\\").pop() : ""));
+        // The background export also says what it's doing between files (starting SolidWorks, carrying on after a crash).
+        setHostStatus(message.text ?? "Exported " + message.done + " of " + message.total + (message.file ? ": " + message.file.split("\\").pop() : ""));
         restartStopTimer();
         return;
     }
@@ -1436,7 +1440,8 @@ function exportRequest(outputs) {
     };
 }
 
-async function exportFiles() {
+// `background`: in a SolidWorks of its own (the add-in's background export program), so the user's SolidWorks stays free.
+async function exportFiles(background = false) {
     if (busy) return;
     planned = plan();
     if (planned.errors.length || !planned.outputs.length) { update(); return; }
@@ -1450,8 +1455,10 @@ async function exportFiles() {
     $("#stop-export").hidden = false;
     $("#stop-export").disabled = false;
     try {
-        const message = await run("export", request,
-            "Exporting " + outputs.length + (outputs.length === 1 ? " file" : " files") + "... SolidWorks is busy until it finishes.");
+        const count = outputs.length + (outputs.length === 1 ? " file" : " files");
+        const message = await run(background ? "exportBackground" : "export", request, background
+            ? "Exporting " + count + " in a background SolidWorks... You can keep working in SolidWorks."
+            : "Exporting " + count + "... SolidWorks is busy until it finishes.");
         if (message?.type === "exported") {
             results = new Map();
             message.results.forEach((result, index) => { if (Outputs[index]) results.set(Outputs[index].File.toLowerCase(), result); });
@@ -1466,7 +1473,22 @@ async function exportFiles() {
     }
 }
 
-$("#export").addEventListener("click", exportFiles);
+// Tonight: the same export, added to the overnight exports (run in the background at the time set under Overnight).
+async function queueTonight() {
+    if (busy) return;
+    planned = plan();
+    if (planned.errors.length || !planned.outputs.length) { update(); return; }
+    const count = planned.outputs.length + (planned.outputs.length === 1 ? " file" : " files");
+    const message = await run("queueExport", exportRequest(planned.outputs), "Adding " + count + " to the overnight exports...");
+    if (message?.type === "queued") {
+        savedSettings = JSON.stringify(settings);
+        setHostStatus([message.message, message.warning].filter(Boolean).join(" "), Boolean(message.warning));
+    }
+}
+
+$("#export").addEventListener("click", () => exportFiles(false));
+$("#export-tonight").addEventListener("click", queueTonight);
+$("#export-background").addEventListener("click", () => exportFiles(true));
 $("#stop-export").addEventListener("click", () => {
     $("#stop-export").disabled = true;
     setHostStatus("Stopping after the file being written...");
@@ -1625,6 +1647,148 @@ function batchQueue() {
         ...files.filter(file => ![...batchOpen].some(key => key.toLowerCase() === file.path.toLowerCase()))
             .map(file => ({path: file.path, title: file.title}))];
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Overnight page: the exports waiting for tonight, the start time, and how the last ones went (Overnight.cs).
+
+let overnight = null;
+let overnightTimer = 0;
+
+function overnightWhen(text) {
+    const date = text ? new Date(text) : null;
+    if (!date || Number.isNaN(date.getTime())) return "";
+    return date.toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
+}
+
+function overnightItem(name, details, button) {
+    const li = document.createElement("li");
+    const text = document.createElement("div");
+    text.className = "grow";
+    const title = document.createElement("div");
+    title.className = "name";
+    title.textContent = name;
+    text.append(title, ...details);
+    li.append(text);
+    if (button) li.append(button);
+    return li;
+}
+
+function overnightDetail(text, className = "detail") {
+    const element = document.createElement("div");
+    element.className = className;
+    element.textContent = text;
+    return element;
+}
+
+function renderOvernight() {
+    const data = overnight ?? {jobs: [], done: [], time: "22:00", scheduled: false, running: null};
+    const time = $("#overnight-time");
+    $("#overnight-set-time").disabled = busy || !time.value || (time.value === data.time && data.scheduled);
+    $("#overnight-scheduled").textContent = data.scheduled ? "Scheduled in Windows." :
+        data.jobs.length ? "Not scheduled in Windows yet: click Set time." : "";
+    $("#overnight-jobs").replaceChildren(...data.jobs.map(job => {
+        const details = [];
+        if (job.running && data.running) {
+            const running = data.running;
+            const progress = running.Total ? running.Done + " of " + running.Total + " files" : "";
+            details.push(overnightDetail("Exporting now" + (progress ? ", " + progress : "") + (running.Text ? ": " + running.Text : ""), "detail now"));
+        } else {
+            details.push(overnightDetail(job.files + (job.files === 1 ? " file" : " files") + (job.queued ? ", added " + overnightWhen(job.queued) : "")));
+        }
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.dataset.remove = job.id;
+        remove.disabled = busy || job.running;
+        return overnightItem(job.title, details, remove);
+    }));
+    $("#overnight-jobs-none").hidden = data.jobs.length > 0;
+    $("#overnight-done").replaceChildren(...data.done.map(result => {
+        const details = [overnightDetail((result.Finished ? "Finished " + overnightWhen(result.Finished) + ". " : "") +
+            (result.Error ? "Stopped: " + result.Error : result.Message || ""), result.Error || result.Failed ? "detail bad" : "detail")];
+        const failures = result.Failures ?? [];
+        if (failures.length) {
+            const list = document.createElement("ul");
+            list.className = "failures";
+            for (const failure of failures.slice(0, 5)) {
+                const item = document.createElement("li");
+                item.textContent = (failure.File || "").split("\\").pop() + (failure.Message ? ": " + failure.Message : "");
+                list.append(item);
+            }
+            if (result.Failed > 5) {
+                const more = document.createElement("li");
+                more.textContent = "and " + (result.Failed - 5) + " more (see the report or the log)";
+                list.append(more);
+            }
+            details.push(list);
+        }
+        let open = null;
+        if (result.Folder) {
+            open = document.createElement("button");
+            open.type = "button";
+            open.textContent = "Open folder";
+            open.dataset.folder = result.Folder;
+            open.disabled = busy;
+        }
+        return overnightItem(result.Title || "Export", details, open);
+    }));
+    $("#overnight-done-none").hidden = data.done.length > 0;
+    $("#overnight-run-now").disabled = busy || !data.jobs.length || Boolean(data.running);
+    $("#overnight-refresh").disabled = busy;
+}
+
+async function overnightAction(Action, extra = {}) {
+    clearTimeout(overnightTimer);
+    const message = await run(Action, extra, "");
+    if (message?.type === "queue") {
+        // The saved time, unless a new one is being chosen (a refresh while the page polls).
+        if (!overnight || $("#overnight-time").value === overnight.time || Action === "queueSchedule") $("#overnight-time").value = message.time;
+        overnight = message;
+        $("#overnight-status").textContent = message.message ?? "";
+    } else if (message?.type === "error") {
+        $("#overnight-status").textContent = message.message;
+    }
+    renderOvernight();
+    // While the overnight exports run (or are starting), the page keeps up with them.
+    if (!$("#overnight-panel").hidden && (overnight?.running || Action === "queueRunNow"))
+        overnightTimer = setTimeout(function poll() {
+            if ($("#overnight-panel").hidden) return;
+            if (busy) { overnightTimer = setTimeout(poll, 2000); return; }
+            overnightAction("queueList");
+        }, Action === "queueRunNow" ? 5000 : 10000);
+    return message;
+}
+
+$("#open-overnight").addEventListener("click", () => {
+    if (!input || busy) return;
+    $("#main-page").hidden = true;
+    $("#overnight-panel").hidden = false;
+    $("#overnight-status").textContent = "";
+    renderOvernight();
+    $("#close-overnight").focus();
+    overnightAction("queueList");
+});
+$("#close-overnight").addEventListener("click", () => {
+    clearTimeout(overnightTimer);
+    $("#overnight-panel").hidden = true;
+    $("#main-page").hidden = false;
+    $("#open-overnight").focus();
+    update();
+});
+$("#overnight-time").addEventListener("input", renderOvernight);
+$("#overnight-set-time").addEventListener("click", () => overnightAction("queueSchedule", {Time: $("#overnight-time").value}));
+$("#overnight-run-now").addEventListener("click", () => overnightAction("queueRunNow"));
+$("#overnight-refresh").addEventListener("click", () => overnightAction("queueList"));
+$("#overnight-jobs").addEventListener("click", event => {
+    const button = event.target.closest("button[data-remove]");
+    if (button) overnightAction("queueRemove", {Id: button.dataset.remove});
+});
+$("#overnight-done").addEventListener("click", async event => {
+    const button = event.target.closest("button[data-folder]");
+    if (!button) return;
+    const message = await run("openFolder", {Folder: button.dataset.folder}, "");
+    if (message?.type === "error") $("#overnight-status").textContent = message.message;
+});
 
 function batchBox(text, title, chosen, onChange) {
     const label = document.createElement("label");

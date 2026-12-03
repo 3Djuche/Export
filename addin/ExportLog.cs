@@ -17,6 +17,7 @@ namespace AutoExport
         internal static void Start(string text)
         {
             started = DateTime.Now;
+            LastActivity = started;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(File_));
@@ -31,8 +32,12 @@ namespace AutoExport
             catch (Exception) { }
         }
 
+        // When the last step was logged: the background export's watchdog takes a long silence as SolidWorks stuck.
+        internal static DateTime LastActivity = DateTime.Now;
+
         internal static void Note(string text)
         {
+            LastActivity = DateTime.Now;
             try
             {
                 double seconds = (DateTime.Now - started).TotalSeconds;

@@ -46,6 +46,11 @@ static class AddInTests
         Test("DXF: one export is enough for a turned file when only one placement fits", FinishesSingleTurned);
         Test("DXF: one export isn't trusted when the bend lines could be outline edges; it asks for two", SingleFallsBack);
         Test("export times read as seconds or minutes", Durations);
+        Test("overnight start times are checked, written as HH:mm and said as people say them", OvernightTimes);
+        Test("the overnight scheduled task runs the background program daily as the user, waking the computer", OvernightTask);
+        Test("an overnight job's result counts its files and keeps why any failed", OvernightAnswers);
+        Test("the overnight program's progress is read line by line, however it's written", LineStreams);
+        Test("in the background SolidWorks, a fault inside SolidWorks stops the export for a fresh one", SolidWorksFaults);
         Test("a flat body of one thickness is a plate, with its thickness and size; a block or a stepped body isn't", FindsPlates);
         Test("plate sizes are written in the part's units", PlateLengths);
         Test("a washer (round, with one round hole) isn't a plate; a round plate with bolt holes or a square one is", FindsWashers);
@@ -339,9 +344,10 @@ static class AddInTests
 
     static void SavingActions()
     {
-        foreach (var action in new[] { "save", "export", "presets" })
+        foreach (var action in new[] { "save", "export", "exportBackground", "queueExport", "presets" })
             True((bool)Call("SavesSettings", action), action + " saves");
-        foreach (var action in new[] { "refresh", "selectDocument", "preview", "browse", "openFolder", "presetExport", "presetImport" })
+        foreach (var action in new[] { "refresh", "selectDocument", "preview", "browse", "openFolder", "presetExport", "presetImport",
+            "queueList", "queueRemove", "queueSchedule", "queueRunNow" })
             True(!(bool)Call("SavesSettings", action), action + " doesn't save");
     }
 
@@ -592,6 +598,96 @@ static class AddInTests
         Equal("8.4 s", Call("Duration", 8.44));
         Equal("42 s", Call("Duration", 42.2));
         Equal("3 min 12 s", Call("Duration", 192.0));
+    }
+
+    static void OvernightTimes()
+    {
+        True((bool)Call("ValidTime", "22:00"), "22:00");
+        True((bool)Call("ValidTime", "7:05"), "7:05");
+        True(!(bool)Call("ValidTime", "24:00"), "24:00");
+        True(!(bool)Call("ValidTime", "10 PM"), "10 PM");
+        True(!(bool)Call("ValidTime", new object[] { null }), "nothing");
+        Equal("07:05", Call("NormalTime", "7:05"));
+        Equal("10:00 PM", Call("SpokenTime", "22:00"));
+        Equal("7:05 AM", Call("SpokenTime", "07:05"));
+    }
+
+    static void OvernightTask()
+    {
+        string worker = @"C:\Program Files\Auto Export\AutoExport.Worker.exe";
+        var xml = (string)Call("TaskXml", worker, new DateTime(2026, 12, 2, 22, 0, 0), @"PC\Jo & <Co>");
+        var document = System.Xml.Linq.XDocument.Parse(xml);
+        System.Xml.Linq.XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+        Func<string, string> value = name => document.Descendants(ns + name).Single().Value;
+        Equal("2026-12-02T22:00:00", value("StartBoundary"));
+        Equal("1", value("DaysInterval"));
+        Equal(@"PC\Jo & <Co>", value("UserId"));
+        Equal("InteractiveToken", value("LogonType"));
+        Equal("true", value("WakeToRun"));
+        Equal("false", value("StartWhenAvailable"));
+        Equal("false", value("DisallowStartIfOnBatteries"));
+        Equal("IgnoreNew", value("MultipleInstancesPolicy"));
+        Equal(worker, value("Command"));
+        Equal("--overnight", value("Arguments"));
+        Equal(Path.GetDirectoryName(worker), value("WorkingDirectory"));   // C:\Program Files\Auto Export on Windows
+    }
+
+    static void OvernightAnswers()
+    {
+        var result = Activator.CreateInstance(main.GetNestedType("OvernightResult", Any), true);
+        string answer = "{\"type\":\"exported\",\"ok\":false,\"message\":\"1 file exported in 1 min 3 s, 1 skipped (already there), 1 failed to C:\\\\Out.\"," +
+            "\"folder\":\"C:\\\\Out\",\"results\":[{\"status\":\"ok\",\"file\":\"C:\\\\Out\\\\A.dxf\",\"message\":\"\"}," +
+            "{\"status\":\"skipped\",\"file\":\"C:\\\\Out\\\\B.dxf\",\"message\":\"\"}," +
+            "{\"status\":\"failed\",\"file\":\"C:\\\\Out\\\\C.dxf\",\"message\":\"SolidWorks closed twice while writing this file, so it was left.\"}]," +
+            "\"warning\":\"The zip couldn't be written: disk full\"}";
+        Call("ReadAnswer", answer, result);
+        Func<string, object> property = name => result.GetType().GetProperty(name).GetValue(result, null);
+        Equal(false, property("Ok"));
+        Equal(1, property("Written"));
+        Equal(1, property("Skipped"));
+        Equal(1, property("Failed"));
+        Equal(@"C:\Out", property("Folder"));
+        True(((string)property("Message")).StartsWith("1 file exported"), "message");
+        True(((string)property("Message")).EndsWith("The zip couldn't be written: disk full"), "warning");
+        var failures = (System.Collections.IList)property("Failures");
+        Equal(1, failures.Count);
+        Equal(@"C:\Out\C.dxf", failures[0].GetType().GetProperty("File").GetValue(failures[0], null));
+    }
+
+    static void SolidWorksFaults()
+    {
+        var sessionType = main.GetNestedType("Session", Any);
+        Func<bool, object> session = background => {
+            var made = Activator.CreateInstance(sessionType, true);
+            sessionType.GetField("StopIfDocumentCloses").SetValue(made, background);
+            return made;
+        };
+        Func<object, bool> faulted = made => (bool)sessionType.GetField("SolidWorksFaulted").GetValue(made);
+        string fault = "No bend notes: The server threw an exception. (Exception from HRESULT: 0x80010105 (RPC_E_SERVERFAULT))";
+
+        var inBackground = session(true);
+        True(!(bool)Call("NoteFault", inBackground, "SolidWorks didn't report this flat pattern's bends."), "an ordinary note");
+        True(!faulted(inBackground), "not faulted by an ordinary note");
+        True((bool)Call("NoteFault", inBackground, fault), "a fault");
+        True(faulted(inBackground), "faulted");
+        True(!(bool)Call("NoteFault", inBackground, fault), "noted once");
+
+        var inSolidWorks = session(false);
+        True(!(bool)Call("NoteFault", inSolidWorks, fault), "the user's own SolidWorks carries on as before");
+        True(!faulted(inSolidWorks), "not faulted in the user's SolidWorks");
+    }
+
+    static void LineStreams()
+    {
+        var lines = new List<string>();
+        var stream = (Stream)Activator.CreateInstance(main.GetNestedType("LineStream", Any), new object[] { new Action<string>(lines.Add) });
+        var bytes = System.Text.Encoding.UTF8.GetBytes("{\"a\":1");
+        stream.Write(bytes, 0, bytes.Length);
+        bytes = System.Text.Encoding.UTF8.GetBytes("}\r\n\n\u00B0 two\nthree");
+        stream.Write(bytes, 0, bytes.Length);
+        Equal(2, lines.Count);
+        Equal("{\"a\":1}", lines[0]);
+        Equal("\u00B0 two", lines[1]);
     }
 
     static object Bend(double x1, double y1, double x2, double y2, int direction, double angle, double radius, string name)

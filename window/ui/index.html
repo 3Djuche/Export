@@ -10,6 +10,7 @@
     <label class="check" id="all-configurations-option" hidden title="List every configuration of this part, each exported separately"><input type="checkbox" id="all-configurations"> Every configuration</label>
     <span class="spacer"></span>
     <button type="button" id="open-batch" title="Export several documents in one run: open ones, or a folder of parts">Batch...</button>
+    <button type="button" id="open-overnight" title="Exports waiting to run overnight, and how the last ones went">Overnight...</button>
     <button type="button" id="open-folder" class="icon-button" title="Open the export folder" aria-label="Open the export folder"><img src="icons/folder.svg" alt=""></button>
     <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><img src="icons/settings.svg" alt=""></button>
   </header>
@@ -129,6 +130,8 @@
     </div>
     <button id="stop-export" type="button" hidden title="Finish the file being written, then stop">Stop</button>
     <button id="cancel" type="button">Close</button>
+    <button id="export-tonight" type="button" disabled title="Add these files to the overnight exports: they're exported in the background at the time set under Overnight, as saved on disk then.">Tonight</button>
+    <button id="export-background" type="button" disabled title="Export in a SolidWorks of its own, out of sight: your SolidWorks stays free, and if that SolidWorks crashes it's started again and carries on. Exports the files as saved on disk.">In background</button>
     <button id="export" type="button" class="primary" disabled>Export</button>
   </footer>
 </div>
@@ -164,6 +167,35 @@
     <div class="messages"><output id="batch-status" role="status"></output></div>
     <button type="button" id="batch-stop" hidden title="Finish the document being exported, then stop">Stop</button>
     <button type="button" id="batch-start" class="primary" disabled>Export</button>
+  </footer>
+</section>
+
+<section id="overnight-panel" class="page" hidden aria-labelledby="overnight-title">
+  <header class="toolbar"><h2 id="overnight-title">Overnight exports</h2><span class="spacer"></span><button type="button" id="close-overnight">Back</button></header>
+  <div class="settings-content">
+    <div class="settings-group">
+      <p class="hint">Exports added with Tonight run in the background, one after another, starting at this time each night. Each is exported as its files are saved on disk at that time. Leave the computer on (asleep is fine: it's woken) and stay signed in (a locked screen is fine).</p>
+      <div class="overnight-time-row">
+        <label>Start at <input type="time" id="overnight-time" value="22:00"></label>
+        <button type="button" id="overnight-set-time" disabled>Set time</button>
+        <span id="overnight-scheduled" class="hint"></span>
+      </div>
+      <fieldset>
+        <legend>Waiting</legend>
+        <ul id="overnight-jobs" class="overnight-list"></ul>
+        <p id="overnight-jobs-none" class="hint">Nothing is waiting. Check files in the main window and click Tonight.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Finished</legend>
+        <ul id="overnight-done" class="overnight-list"></ul>
+        <p id="overnight-done-none" class="hint">No overnight exports have run yet.</p>
+      </fieldset>
+    </div>
+  </div>
+  <footer class="statusbar">
+    <div class="messages"><output id="overnight-status" role="status"></output></div>
+    <button type="button" id="overnight-refresh">Refresh</button>
+    <button type="button" id="overnight-run-now" title="Start the waiting exports now, in the background, instead of waiting for tonight">Run now</button>
   </footer>
 </section>
 

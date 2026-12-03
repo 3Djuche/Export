@@ -224,6 +224,22 @@ namespace AutoExport
             // Documents a batch opened (by DocumentKey), which it closes again (Batch.cs).
             public readonly HashSet<string> BatchOpened = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             public readonly StringBuilder Errors = new StringBuilder();
+            // Writes to the window come from SolidWorks' main thread and, during a background export, from the thread
+            // reading the background program (Background.cs); one at a time.
+            public readonly object InputLock = new object();
+            // The background export program while it runs (Background.cs).
+            public Process Worker;
+            // A background export runs its files in parts, each in its own Export call: progress counts on from
+            // ProgressOffset out of ProgressTotal, and the last call's results are kept in LastResults.
+            public int ProgressOffset;
+            public int ProgressTotal;
+            public Dictionary<string, object>[] LastResults;
+            // In the background SolidWorks: should the scanned document close partway (SolidWorks emptied), the
+            // export stops there, leaving the rest for the fresh SolidWorks it then starts.
+            public bool StopIfDocumentCloses;
+            // Set (in the background SolidWorks) when SolidWorks failed inside a call: the export stops there, and the
+            // files not yet written are exported in a fresh SolidWorks.
+            public bool SolidWorksFaulted;
 
             public void Focus()
             {
@@ -337,7 +353,12 @@ namespace AutoExport
                     {
                         // Stop requests are noted here, on the reader thread, because SolidWorks' main thread is busy
                         // with the export they're meant to stop.
-                        if (IsCancelRequest(line)) { current.Cancel = true; continue; }
+                        if (IsCancelRequest(line))
+                        {
+                            current.Cancel = true;
+                            StopWorker(current);
+                            continue;
+                        }
                         var text = line;
                         Post(() => Enqueue(current, text));
                     }
@@ -427,7 +448,7 @@ namespace AutoExport
                 if (current.Warnings.Count > 0) extra.Add("\"warning\":" + serializer.Serialize(String.Join(" ", current.Warnings)));
                 if (extra.Count > 0 && json.Length > 2 && json[0] == '{')
                     json = "{" + String.Join(",", extra) + "," + json.Substring(1);
-                current.Input.WriteLine(json);
+                lock (current.InputLock) current.Input.WriteLine(json);
             }
             catch (Exception) { }
         }
@@ -435,7 +456,7 @@ namespace AutoExport
         // Tells the window something it didn't ask about (documents opened or closed, export progress).
         private static void Push(Session current, object message)
         {
-            try { current.Input.WriteLine(Serializer().Serialize(message)); }
+            try { string json = Serializer().Serialize(message); lock (current.InputLock) current.Input.WriteLine(json); }
             catch (Exception) { }
         }
 
@@ -581,6 +602,9 @@ namespace AutoExport
             public string Path { get; set; }
             public bool Subfolders { get; set; }
             public string[][] Report { get; set; }
+            // Overnight (Overnight.cs): a waiting job's id, and the start time ("22:00").
+            public string Id { get; set; }
+            public string Time { get; set; }
         }
 
         // One file to write: a 3D export of a row ("model") or one flat pattern of it ("flat", with its cut-list item).
@@ -685,6 +709,25 @@ namespace AutoExport
                     case "export":
                         Reply(current, Export(current, message.Outputs, settings, Math.Max(1, Math.Min(100000, message.BuildQuantity)), message.Report));
                         return;
+                    case "exportBackground":
+                        // Answered by the background program when it's done (Background.cs); SolidWorks is free meanwhile.
+                        ExportInBackground(current, message, settings);
+                        return;
+                    case "queueExport":
+                        Reply(current, QueueExport(current, message, settings));
+                        return;
+                    case "queueList":
+                        Reply(current, OvernightList(null));
+                        return;
+                    case "queueRemove":
+                        Reply(current, RemoveQueued(message.Id));
+                        return;
+                    case "queueSchedule":
+                        Reply(current, SetOvernightTime(message.Time));
+                        return;
+                    case "queueRunNow":
+                        Reply(current, RunOvernightNow());
+                        return;
                     default:
                         throw new InvalidOperationException("Unknown request from the window: " + message.Action);
                 }
@@ -704,7 +747,7 @@ namespace AutoExport
 
         private static bool SavesSettings(string action)
         {
-            return action == "save" || action == "export" || action == "presets";
+            return action == "save" || action == "export" || action == "exportBackground" || action == "queueExport" || action == "presets";
         }
 
         // Asks for the export folder with Windows' own folder picker (the Explorer-style one, with the address bar,
@@ -903,6 +946,7 @@ namespace AutoExport
             RestoreLightweight(current);
             CutListsBuilt.Clear();
             PlatesWanted = settings.PlateFlats;
+            FixedBodyNames.Clear();
             LibraryFolders = settings.LibraryFolders ?? new List<string>();
             current.Document = document;
             current.DocumentTitle = document.GetTitle();
@@ -1550,7 +1594,12 @@ namespace AutoExport
                 try
                 {
                     var folder = root.GetSpecificFeature2() as IBodyFolder;
-                    if (folder != null && folder.GetAutomaticCutList() && !HasPopulatedCutList(root))
+                    // Only a scan updates a cut list. During an export the part has just been flattened and folded
+                    // (and rebuilt) for its flat patterns, and updating its cut list then is a large change made
+                    // in the middle of SolidWorks' exports; the items the scan found are used as they are.
+                    if (Exporting && folder != null && folder.GetAutomaticCutList() && !HasPopulatedCutList(root))
+                        ExportLog.Note("    the cut list needs updating; it's read as it is during an export");
+                    else if (folder != null && folder.GetAutomaticCutList() && !HasPopulatedCutList(root))
                     {
                         // Updating the cut list changes the part; the scan says so when the part had no changes before.
                         bool unchanged = !model.GetSaveFlag();
@@ -1571,6 +1620,9 @@ namespace AutoExport
             }
             return items;
         }
+
+        // Whether an export is running (cut lists aren't updated then).
+        private static bool Exporting;
 
         // Parts whose cut list was updated (and so changed) to read it, during the current scan, for its summary.
         private static readonly SortedSet<string> CutListsBuilt = new SortedSet<string>(StringComparer.CurrentCultureIgnoreCase);
@@ -1775,13 +1827,19 @@ namespace AutoExport
             public string Configuration;
         }
 
-        private Prepared Prepare(Row row)
+        // A part that isn't open in a window of its own is opened in one for its export. (Exporting it where the
+        // assembly has it loaded, without a window, was tried: its first flat-pattern export failed just the same,
+        // and SolidWorks' memory grew by about 250 MB a part until it crashed after 21 parts; with a window of its
+        // own, memory stayed level over 23 parts.)
+        private Prepared Prepare(Row row, bool inPlace = false)
         {
             var model = row.Model;
             try { model.GetTitle(); }
             catch (Exception) { throw new InvalidOperationException(row.Title + " is no longer open. Click Refresh and try again."); }
             var prepared = new Prepared { Model = model, WasVisible = model.Visible };
-            if (!prepared.WasVisible && !row.Virtual && File.Exists(row.Path))
+            if (!prepared.WasVisible && inPlace && row.Kind == "part")
+                ExportLog.Note("  exporting " + row.Title + " where the assembly has it loaded, without a window of its own");
+            else if (!prepared.WasVisible && !row.Virtual && File.Exists(row.Path))
             {
                 int errors = 0, warnings = 0;
                 var opened = app.OpenDoc6(row.Path, row.Kind == "assembly" ? (int)swDocumentTypes_e.swDocASSEMBLY : (int)swDocumentTypes_e.swDocPART,
@@ -1807,16 +1865,23 @@ namespace AutoExport
             bool full = prepared.Opened || !String.Equals(prepared.Configuration, row.Configuration, StringComparison.Ordinal);
             ExportLog.Note("  rebuilding " + row.Title + " [" + row.Configuration + "]" + (full ? " in full" : ""));
             if (full) LateCall(model, "ForceRebuild3", false); else LateCall(model, "EditRebuild3");
-            // And drawn once, as a window SolidWorks has just opened hasn't been yet. Then SolidWorks is let finish
-            // opening and activating it (its pending window messages are handled), as its first flat-pattern export
-            // of a part opened here has failed every time without that, and a part already open never did.
-            if (prepared.Opened)
-            {
-                LateCall(model, "GraphicsRedraw2");
-                LetSolidWorksCatchUp();
-            }
+            // And drawn once, as a window SolidWorks has just opened hasn't been yet.
+            if (prepared.Opened) LateCall(model, "GraphicsRedraw2");
             ExportLog.Note("  rebuilt");
             return prepared;
+        }
+
+        // In the background SolidWorks, a call that failed inside SolidWorks (RPC_E_SERVERFAULT) or lost it
+        // (disconnected, unavailable, call failed) leaves the part, or SolidWorks, unusable: true, and noted, when
+        // `message` says so.
+        private static bool NoteFault(Session current, string message)
+        {
+            if (!current.StopIfDocumentCloses || current.SolidWorksFaulted || String.IsNullOrEmpty(message)) return false;
+            var faults = new[] { "0x80010105", "0x80010108", "0x800706BA", "0x800706BE" };
+            if (!faults.Any(code => message.IndexOf(code, StringComparison.OrdinalIgnoreCase) >= 0)) return false;
+            current.SolidWorksFaulted = true;
+            ExportLog.Note("  SolidWorks failed inside (" + message + "); stopping here, so what's left is exported in a fresh SolidWorks.");
+            return true;
         }
 
         private void Release(Session current, Prepared prepared)
@@ -1824,7 +1889,9 @@ namespace AutoExport
             if (prepared.Configuration != null) SwitchBack(current, prepared.Model, prepared.Configuration);
             // Closing the window of a component's model leaves it loaded in the assembly, as it was before. A model that
             // wasn't opened here (a virtual component, exported where it's loaded) is left alone.
-            if (prepared.Opened)
+            bool openedLater = false;
+            try { openedLater = OpenedForExport.Remove(prepared.Model.GetTitle()); } catch (Exception) { }
+            if (prepared.Opened || openedLater)
                 try { app.CloseDoc(prepared.Model.GetTitle()); } catch (Exception) { }
             // Every face, body and feature read from the part holds SolidWorks' object alive until .NET lets go of it,
             // which over a long export is thousands of them; they're let go of after each part, so SolidWorks can
@@ -1837,16 +1904,30 @@ namespace AutoExport
                 " MB, " + OpenDocumentCount() + " documents open");
         }
 
-        // Lets SolidWorks handle what's waiting in its window queue (a window being opened and activated), as it
-        // would between two clicks; requests from the Auto Export window meanwhile wait their turn.
-        private static void LetSolidWorksCatchUp()
+        // Titles of parts opened in a window of their own partway through their export (EnsureWindow), which Release
+        // closes again.
+        private static readonly HashSet<string> OpenedForExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Opens a part that's being exported where the assembly has it loaded in a window of its own, activated and
+        // rebuilt, as exports were before; true when it did (false when it already has one or can't have one).
+        private static bool EnsureWindow(IModelDoc2 model)
         {
-            for (int i = 0; i < 3; i++)
-            {
-                try { System.Windows.Forms.Application.DoEvents(); } catch (Exception) { }
-                System.Threading.Thread.Sleep(50);
-            }
-            ExportLog.Note("  let SolidWorks finish opening the window");
+            try { if (model.Visible || SolidWorksApp == null) return false; } catch (COMException) { return false; }
+            string path = SafePath(model);
+            if (String.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            string configuration = ActiveConfiguration(model);
+            ExportLog.Note("  opening " + Path.GetFileName(path) + " in a window of its own");
+            int errors = 0, warnings = 0;
+            var opened = SolidWorksApp.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "",
+                ref errors, ref warnings) as IModelDoc2;
+            if (opened == null) return false;
+            OpenedForExport.Add(opened.GetTitle());
+            int activation = 0;
+            try { SolidWorksApp.ActivateDoc3(opened.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); }
+            catch (COMException) { }
+            Activate(opened, configuration);
+            LateCall(opened, "ForceRebuild3", false);
+            return true;
         }
 
         private static int OpenDocumentCount()
@@ -1866,11 +1947,20 @@ namespace AutoExport
             if (current.Document == null || !IsOpen(current.Document))
                 throw new InvalidOperationException("The scanned document is no longer open. Choose one and try again.");
             current.Cancel = false;
+            Exporting = true;
+            try { return ExportFiles(current, outputs, settings, build, report); }
+            finally { Exporting = false; }
+        }
+
+        private object ExportFiles(Session current, Output[] outputs, ExportSettings settings, int build, string[][] report)
+        {
             PartBendsCache.Clear();
+            OpenedForExport.Clear();
             ExportLog.Start("Export of " + outputs.Length + " files from " + current.DocumentTitle + " (bend styling " + settings.BendStyling +
                 ", bend notes " + settings.BendNotes + ", plates " + settings.PlateFlats + ", flat options " + settings.FlatOptions + ")");
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var results = new Dictionary<string, object>[outputs.Length];
+            current.LastResults = results;
             int done = 0, written = 0, skipped = 0, failed = 0;
             var folders = new List<string>();
 
@@ -1921,6 +2011,12 @@ namespace AutoExport
                 var groups = outputs.Select((output, index) => new { output, index }).GroupBy(entry => entry.output.Row ?? "");
                 foreach (var group in groups)
                 {
+                    if (current.SolidWorksFaulted) break;
+                    if (current.StopIfDocumentCloses && !IsOpen(current.Document))
+                    {
+                        ExportLog.Note("The assembly is no longer open in this SolidWorks; stopping here, so the rest are exported in a fresh one.");
+                        break;
+                    }
                     Row row;
                     DrawingRow drawing = null;
                     if (!current.Rows.TryGetValue(group.Key, out row)) current.Drawings.TryGetValue(group.Key, out drawing);
@@ -1931,11 +2027,16 @@ namespace AutoExport
                         ExportLog.Note("Opening " + group.Key);
                         if (problem == null && !current.Cancel) prepared = drawing != null ? PrepareDrawing(drawing) : Prepare(row);
                     }
-                    catch (Exception error) { problem = error.Message; }
+                    catch (Exception error)
+                    {
+                        problem = error.Message;
+                        NoteFault(current, error.Message);
+                    }
                     try
                     {
                         foreach (var entry in group)
                         {
+                            if (current.SolidWorksFaulted) break;
                             var output = entry.output;
                             string file = output.File ?? "";
                             var fileClock = System.Diagnostics.Stopwatch.StartNew();
@@ -1970,11 +2071,23 @@ namespace AutoExport
                                         else if (output.Kind == "body") WriteBody(prepared.Model, row, output.Item, target);
                                         else WriteModel(prepared.Model, target);
                                         results[entry.index] = Result("ok", target, String.Join(" ", notes));
+                                        // Written, but SolidWorks failed inside along the way (reading its bends, say):
+                                        // the part's next files go to a fresh SolidWorks.
+                                        foreach (var note in notes) NoteFault(current, note);
                                         string folder = Path.GetDirectoryName(target);
                                         if (!folders.Contains(folder, StringComparer.OrdinalIgnoreCase)) folders.Add(folder);
                                     }
                                 }
-                                catch (Exception error) { results[entry.index] = Result("failed", file, error.Message); }
+                                catch (Exception error)
+                                {
+                                    results[entry.index] = Result("failed", file, error.Message);
+                                    if (NoteFault(current, error.Message))
+                                    {
+                                        // Not written: left unfinished, for the fresh SolidWorks.
+                                        results[entry.index] = null;
+                                        break;
+                                    }
+                                }
                             }
                             results[entry.index]["seconds"] = Math.Round(fileClock.Elapsed.TotalSeconds, 1);
                             ExportLog.Note("  " + results[entry.index]["status"] + " in " + results[entry.index]["seconds"] + " s" +
@@ -1982,7 +2095,8 @@ namespace AutoExport
                             string status = (string)results[entry.index]["status"];
                             if (status == "ok") written++; else if (status == "skipped") skipped++; else if (status == "failed") failed++;
                             done++;
-                            Push(current, new { type = "progress", push = true, done, total = outputs.Length,
+                            Push(current, new { type = "progress", push = true, done = current.ProgressOffset + done,
+                                total = current.ProgressTotal > 0 ? current.ProgressTotal : outputs.Length,
                                 file = (string)results[entry.index]["file"], status });
                         }
                     }
@@ -2007,8 +2121,19 @@ namespace AutoExport
                 }
             }
 
-            int canceled = outputs.Length - written - skipped - failed;
-            var parts = new List<string> { Plural(written, "file") + " exported in " + Duration(clock.Elapsed.TotalSeconds) };
+            return Summarize(current, results, settings, report, clock.Elapsed.TotalSeconds);
+        }
+
+        // The export's answer to the window: what was written, skipped and failed, with the report and zip when asked.
+        private object Summarize(Session current, Dictionary<string, object>[] results, ExportSettings settings, string[][] report, double seconds)
+        {
+            int written = results.Count(result => result != null && (string)result["status"] == "ok");
+            int skipped = results.Count(result => result != null && (string)result["status"] == "skipped");
+            int failed = results.Count(result => result != null && (string)result["status"] == "failed");
+            var folders = results.Where(result => result != null && (string)result["status"] == "ok")
+                .Select(result => Path.GetDirectoryName((string)result["file"])).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            int canceled = results.Length - written - skipped - failed;
+            var parts = new List<string> { Plural(written, "file") + " exported in " + Duration(seconds) };
             if (skipped > 0) parts.Add(skipped + " skipped (already there)");
             if (failed > 0) parts.Add(failed + " failed");
             if (canceled > 0) parts.Add(canceled + " not exported (stopped)");
@@ -2518,11 +2643,10 @@ namespace AutoExport
         // SolidWorks' own flat-pattern export: `select` are the flat-pattern features to export (several go in one
         // file, laid out by SolidWorks), or null for a part with just one, which needs none selected.
         //
-        // On a part opened from an assembly, SolidWorks' first export with the part folded has failed every time
-        // (after several seconds), and SolidWorks is unstable after a failed one, while every export after it works.
-        // So the part is flattened first (its flat patterns unsuppressed), exported, and folded again. When that
-        // fails, it's tried again: folded, after a rebuild and a redraw; after a full rebuild; with the flat pattern
-        // selected; then with the part's window brought to the front. The log says which try worked.
+        // The part is flattened first (its flat patterns unsuppressed), exported, and folded again. When that fails,
+        // it's tried again: folded, after a rebuild and a redraw; in a window of its own (a part exported where an
+        // assembly has it loaded); after a full rebuild; with the flat pattern selected; then with the part's window
+        // brought to the front. The log says which try worked.
         private static void ExportSheetMetalFile(IModelDoc2 model, IPartDoc part, List<IFeature> select, string file, int options)
         {
             List<IFeature> targets = select;
@@ -2531,7 +2655,7 @@ namespace AutoExport
                 var only = FlatPatternFeatures(model);
                 targets = only.Count == 1 ? only : new List<IFeature>();
             }
-            var tries = new[] { "with the part flattened", "folded", "after a full rebuild", "with the flat pattern selected", "with the part brought to the front" };
+            var tries = new[] { "with the part flattened", "folded", "in a window of its own", "after a full rebuild", "with the flat pattern selected", "with the part brought to the front" };
             for (int attempt = 0; attempt < tries.Length; attempt++)
             {
                 var flattened = new List<IFeature>();
@@ -2552,15 +2676,16 @@ namespace AutoExport
                     if (flattened.Count > 0) LateCall(model, "EditRebuild3");
                 }
                 else if (attempt == 1) { LateCall(model, "EditRebuild3"); LateCall(model, "GraphicsRedraw2"); }
-                else if (attempt == 2) LateCall(model, "ForceRebuild3", false);
-                else if (attempt == 3 && (select != null || targets.Count != 1)) continue;
-                else if (attempt == 4)
+                else if (attempt == 2) { if (!EnsureWindow(model)) continue; }
+                else if (attempt == 3) LateCall(model, "ForceRebuild3", false);
+                else if (attempt == 4 && (select != null || targets.Count != 1)) continue;
+                else if (attempt == 5)
                 {
                     int activation = 0;
                     try { if (SolidWorksApp != null) SolidWorksApp.ActivateDoc3(model.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); }
                     catch (COMException) { }
                 }
-                var chosen = select ?? (attempt >= 3 ? targets : new List<IFeature>());
+                var chosen = select ?? (attempt >= 4 ? targets : new List<IFeature>());
                 model.ClearSelection2(true);
                 try
                 {
@@ -2647,10 +2772,29 @@ namespace AutoExport
             var wanted = new HashSet<string>(bodies.OfType<IBody2>().Select(body => body.Name ?? ""));
             foreach (var feature in flatPatterns)
             {
-                var body = FixedBody(model, feature);
-                if (body != null && wanted.Contains(body.Name ?? "")) return feature;
+                string name = FixedBodyName(model, feature);
+                if (name != null && wanted.Contains(name)) return feature;
             }
             return null;
+        }
+
+        // The name of the body a flat-pattern feature flattens, read once per part, configuration and flat pattern
+        // from one scan through its exports (FixedBodyNames, cleared when a scan starts). Reading it can take
+        // AccessSelections, which opens the feature for editing; SolidWorks has crashed in that step on weldments
+        // during exports, so it's done as seldom as it can be, and never again while the part is flattened.
+        private static readonly Dictionary<string, string> FixedBodyNames = new Dictionary<string, string>();
+
+        private static string FixedBodyName(IModelDoc2 model, IFeature feature)
+        {
+            string key = "";
+            try { key = model.GetTitle() + "|" + ActiveConfiguration(model) + "|" + feature.Name; } catch (COMException) { }
+            string name;
+            if (key.Length > 0 && FixedBodyNames.TryGetValue(key, out name)) return name;
+            ExportLog.Note("    reading which body " + feature.Name + " flattens");
+            var body = FixedBody(model, feature);
+            name = body == null ? null : body.Name;
+            if (key.Length > 0) FixedBodyNames[key] = name;
+            return name;
         }
 
         private static IBody2 FixedBody(IModelDoc2 model, IFeature feature)
@@ -2908,6 +3052,7 @@ namespace AutoExport
                     if (depth < 3) visit(sub, depth + 1);
                     if (type.IndexOf("Bend", StringComparison.OrdinalIgnoreCase) < 0) continue;
                     count++;
+                    ExportLog.Note("      " + (sub.Name ?? "") + " (" + type + ")");
                     object data = null;
                     try { data = sub.GetDefinition(); } catch (COMException) { }
                     double angle = LateDouble(data, "BendAngle"), radius = LateDouble(data, "BendRadius");
@@ -2936,8 +3081,9 @@ namespace AutoExport
         // placed (the one-body case, or every bend alike). `note` says what was found.
         private static List<BendInfo> PartBends(IModelDoc2 model, IFeature flatPattern, out string note)
         {
-            var body = FixedBody(model, flatPattern);
-            string bodyName = body == null ? null : body.Name;
+            // A part with one flat pattern has one sheet-metal body: every bend is its own, so there's no need to ask
+            // SolidWorks which body that is (see FixedBodyName).
+            string bodyName = FlatPatternFeatures(model).Count > 1 ? FixedBodyName(model, flatPattern) : null;
             int found;
             var all = AllPartBends(model, out found);
             var mine = all.Where(bend => bodyName == null || bend.Bodies.Contains(bodyName)).Select(bend => bend.Info).ToList();
