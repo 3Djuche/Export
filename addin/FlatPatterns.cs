@@ -316,14 +316,16 @@ namespace AutoExport
                 var only = FlatPatternFeatures(model);
                 targets = only.Count == 1 ? only : new List<IFeature>();
             }
-            // SolidWorks' first export of a part it has just opened often fails; the second, folded, has always worked
-            // (357 flat patterns in the export log). The last resort, never yet needed, gives the part a window of its
-            // own, rebuilds it in full and selects its flat pattern.
-            var tries = new[] { "with the part flattened", "folded", "in a window of its own, rebuilt in full, flat pattern selected" };
+            // SolidWorks' first flat-pattern export of a part it has just opened usually fails (after 3 to 15 seconds),
+            // whichever way it's tried: flattened first, 102 of 257 in the export log; folded first, 4 of 4 new parts on
+            // 2026-12-03. The second try has always worked. The last resort, never yet needed, gives the part a window of
+            // its own, rebuilds it in full and selects its flat pattern.
+            var tries = new[] { "folded", "with the part flattened", "in a window of its own, rebuilt in full, flat pattern selected" };
             for (int attempt = 0; attempt < tries.Length; attempt++)
             {
                 var flattened = new List<IFeature>();
-                if (attempt == 0)
+                if (attempt == 0) { LateCall(model, "EditRebuild3"); LateCall(model, "GraphicsRedraw2"); }
+                else if (attempt == 1)
                 {
                     foreach (var target in targets)
                     {
@@ -339,7 +341,6 @@ namespace AutoExport
                     }
                     if (flattened.Count > 0) LateCall(model, "EditRebuild3");
                 }
-                else if (attempt == 1) { LateCall(model, "EditRebuild3"); LateCall(model, "GraphicsRedraw2"); }
                 else
                 {
                     EnsureWindow(model);
@@ -353,7 +354,7 @@ namespace AutoExport
                         if (!chosen[i].Select2(i > 0, -1))
                             throw new InvalidOperationException("SolidWorks couldn't select " + chosen[i].Name + " to export it.");
                     ExportLog.Note("  ExportToDWG2 (options " + options + ")" + (chosen.Count == 0 ? "" : " of " + String.Join(", ", chosen.Select(feature => feature.Name))) +
-                        ", " + (attempt == 0 && flattened.Count == 0 ? "already flat" : tries[attempt]));
+                        ", " + (attempt == 1 && flattened.Count == 0 ? "already flat" : tries[attempt]));
                     bool ok = false;
                     var before = DocumentTitles();
                     try { ok = part.ExportToDWG2(file, SafePath(model), ExportSheetMetal, true, null, false, false, options, null); }

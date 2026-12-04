@@ -31,7 +31,8 @@ two work together: flat-pattern file names can use the Description that Auto Cut
 - **Exports in the background:** Export saves what's changed and runs in a hidden SolidWorks of its own, restarted
   if it crashes and carrying on, while your SolidWorks stays free; it's kept warm for the next export. A list beside
   Export sets it for a later hour instead, which Windows starts then (waking the computer); **Exports...** shows
-  what's running, waiting and finished. A setting exports in your own SolidWorks instead.
+  what's running, waiting and finished. A setting exports in your own SolidWorks instead. **Skip unchanged** leaves
+  files whose parts haven't been saved since they were last exported, without opening them.
   Multibody sheet metal exports one file per body, or all of a part's flat patterns in one file: a DXF laid out side by
   side without overlapping and labeled with their quantities, or a DWG made from a flat-pattern drawing of them all. In DXF files, bend lines go on their own layer with your color,
   line type and line weight, and each bend can get a note (UP 90° R0.030).
@@ -120,6 +121,7 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | `Queue.cs` | The list of exports (now and later), the Windows scheduled task, and the background program's loop |
 | `Background.cs` | Running one export in the background SolidWorks: starting, watching and restarting it |
 | `Settings.cs`, `FormatOptions.cs` | Settings and presets; the 3D formats' options |
+| `ExportRecord.cs` | Skip unchanged: what each exported file was made from |
 | `Batch.cs`, `Reports.cs`, `ExportLog.cs` | Batch export's folder listing; the report and zip; the export log |
 
 **The window's page** (`window/ui/`): `index.html` and `style.css`, and its scripts, loaded in this order and sharing

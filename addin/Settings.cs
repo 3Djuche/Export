@@ -88,6 +88,8 @@ namespace AutoExport
             public bool KeepOnTop { get; set; }
             // Export in the user's own SolidWorks instead of one of its own in the background (off: the background).
             public bool ExportInMySolidWorks { get; set; }
+            // Leave files that would come out the same: still there, and nothing they're made from saved since (ExportRecord.cs).
+            public bool SkipUnchanged { get; set; }
             public string Theme { get; set; }
             public string Font { get; set; }
             // The body viewer, as in Auto Cut List: "wireframe", "shaded" or "edges", and its lighting options.
@@ -155,7 +157,7 @@ namespace AutoExport
                     BendNotes = BendNotes,
                     BendNoteHeight = BendNoteHeight >= 0.5 && BendNoteHeight <= 50 ? BendNoteHeight : defaults.BendNoteHeight,
                     BendNoteFormat = Text(BendNoteFormat, defaults.BendNoteFormat),
-                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks, PlateFlats = PlateFlats,
+                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks, SkipUnchanged = SkipUnchanged, PlateFlats = PlateFlats,
                     LibraryFolders = (LibraryFolders ?? new List<string>())
                         .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)
                         .Select(folder => folder.Trim().TrimEnd('\\', '/'))

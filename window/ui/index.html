@@ -130,6 +130,7 @@
     </div>
     <button id="stop-export" type="button" hidden title="Finish the file being written, then stop">Stop</button>
     <button id="cancel" type="button">Close</button>
+    <label class="check skip-unchanged" title="Leave files that would come out the same: still there, and nothing they're made from (the part, or for an assembly's own files every file in it) saved since, with the same bend, DXF and format settings. A row whose files are all unchanged isn't opened."><input type="checkbox" id="skip-unchanged"> Skip unchanged</label>
     <select id="export-when" aria-label="When to export" title="When to export: now, or at a later hour, in the background (the computer is woken if it's asleep). Changed documents are saved when you click Export."><option value="now">Now</option></select>
     <button id="export" type="button" class="primary" disabled title="Export these files now, in a SolidWorks of its own out of sight, so yours stays free. Changed documents are saved first.">Export</button>
   </footer>

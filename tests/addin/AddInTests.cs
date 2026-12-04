@@ -50,6 +50,9 @@ static partial class AddInTests
         Test("the scheduled task starts the background program at each waiting export's time, as the user, waking the computer", ScheduledTask);
         Test("a job's result counts its files and keeps why any failed", JobAnswers);
         Test("the background program's progress is read line by line, however it's written", LineStreams);
+        Test("Skip unchanged: only the settings that change what's in a file count", ContentSettingsOnly);
+        Test("Skip unchanged: a file's stamp changes when what it's made from is saved again", FileStampsChange);
+        Test("Skip unchanged: the record keeps what two exports at once each wrote", ExportRecordMerges);
         Test("in the background SolidWorks, a fault inside SolidWorks stops the export for a fresh one", SolidWorksFaults);
         Test("a flat body of one thickness is a plate, with its thickness and size; a block or a stepped body isn't", FindsPlates);
         Test("plate sizes are written in the part's units", PlateLengths);

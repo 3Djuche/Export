@@ -216,6 +216,10 @@ namespace AutoExport
             current.LastResults = results;
             int done = 0, written = 0, skipped = 0, failed = 0;
             var folders = new List<string>();
+            // What each file was made from (ExportRecord.cs): recorded for every file written, and with Skip unchanged
+            // on, a file made from the same is left as it is.
+            var record = ExportRecord.Load();
+            string contentSettings = ContentSettings(settings, build);
 
             var active = app.ActiveDoc as IModelDoc2;
             int stepAP = settings.StepAP, dxfVersion = DxfVersionValue(settings.DxfVersion);
@@ -275,10 +279,29 @@ namespace AutoExport
                     if (!current.Rows.TryGetValue(group.Key, out row)) current.Drawings.TryGetValue(group.Key, out drawing);
                     Prepared prepared = null;
                     string problem = row == null && drawing == null ? "This row is no longer in the scan. Click Refresh and try again." : null;
+                    // The row's files' stamps, and which of them are unchanged since they were written.
+                    string sources = null;
+                    var unchanged = new Dictionary<int, string>();
+                    if (problem == null)
+                    {
+                        try { sources = FileStamps(SourceFiles(current, row, drawing)); }
+                        catch (Exception error) { ExportLog.Note("  couldn't read what " + group.Key + " is made from: " + error.Message); }
+                        if (sources != null && settings.SkipUnchanged && !UnsavedChanges(current, row, drawing))
+                            foreach (var entry in group)
+                                try
+                                {
+                                    string target = drawing != null ? ValidateDrawingOutput(entry.output) : ValidateOutput(entry.output, row);
+                                    if (File.Exists(target) && record.Get(target) == Stamp(sources, contentSettings, entry.output.Kind, entry.output.Format, entry.output.Item))
+                                        unchanged[entry.index] = target;
+                                }
+                                catch (Exception) { }
+                    }
+                    bool allUnchanged = unchanged.Count == group.Count();
                     try
                     {
-                        ExportLog.Note("Opening " + group.Key);
-                        if (problem == null && !current.Cancel) prepared = drawing != null ? PrepareDrawing(drawing) : Prepare(row);
+                        if (allUnchanged) ExportLog.Note(group.Key + ": every file unchanged since its last export; not opened");
+                        else ExportLog.Note("Opening " + group.Key);
+                        if (problem == null && !current.Cancel && !allUnchanged) prepared = drawing != null ? PrepareDrawing(drawing) : Prepare(row);
                     }
                     catch (Exception error)
                     {
@@ -297,6 +320,11 @@ namespace AutoExport
                                 (String.IsNullOrEmpty(output.Item) ? "" : " [" + output.Item.Replace("\n", ", ") + "]") + " -> " + file);
                             if (current.Cancel)
                                 results[entry.index] = Result("canceled", file, "Stopped before this file.");
+                            else if (unchanged.ContainsKey(entry.index))
+                            {
+                                results[entry.index] = Result("skipped", unchanged[entry.index], "Unchanged since its last export.");
+                                results[entry.index]["unchanged"] = true;
+                            }
                             else if (problem != null)
                                 results[entry.index] = Result("failed", file, problem);
                             else
@@ -324,6 +352,9 @@ namespace AutoExport
                                         else if (output.Kind == "body") WriteBody(prepared.Model, row, output.Item, target);
                                         else WriteModel(prepared.Model, target);
                                         results[entry.index] = Result("ok", target, String.Join(" ", notes));
+                                        if (sources != null)
+                                            record.Set(drawing != null ? ValidateDrawingOutput(output) : ValidateOutput(output, row),
+                                                Stamp(sources, contentSettings, output.Kind, output.Format, output.Item));
                                         // Written, but SolidWorks failed inside along the way (reading its bends, say):
                                         // the part's next files go to a fresh SolidWorks.
                                         foreach (var note in notes) NoteFault(current, note);
@@ -365,6 +396,7 @@ namespace AutoExport
                 if (anyStep) app.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP, oldStep);
                 if (anyFlat) app.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, oldDxf);
                 foreach (var toggle in singleFile) if (!toggle.Value) app.SetUserPreferenceToggle(toggle.Key, false);
+                record.Save();
                 if (restoreOptions != null) restoreOptions();
                 if (active != null && IsOpen(active))
                 {
@@ -381,21 +413,24 @@ namespace AutoExport
         private object Summarize(Session current, Dictionary<string, object>[] results, ExportSettings settings, string[][] report, double seconds)
         {
             int written = results.Count(result => result != null && (string)result["status"] == "ok");
-            int skipped = results.Count(result => result != null && (string)result["status"] == "skipped");
+            int unchanged = results.Count(result => result != null && result.ContainsKey("unchanged"));
+            int skipped = results.Count(result => result != null && (string)result["status"] == "skipped") - unchanged;
             int failed = results.Count(result => result != null && (string)result["status"] == "failed");
-            var folders = results.Where(result => result != null && (string)result["status"] == "ok")
-                .Select(result => Path.GetDirectoryName((string)result["file"])).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            int canceled = results.Length - written - skipped - failed;
+            // The job's files: those written now, and those left unchanged (they go in the report, the zip and the folder count).
+            var package = results.Where(result => result != null && ((string)result["status"] == "ok" || result.ContainsKey("unchanged"))).ToList();
+            var folders = package.Select(result => Path.GetDirectoryName((string)result["file"])).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            int canceled = results.Length - written - skipped - unchanged - failed;
             var parts = new List<string> { Plural(written, "file") + " exported in " + Duration(seconds) };
+            if (unchanged > 0) parts.Add(unchanged + " unchanged");
             if (skipped > 0) parts.Add(skipped + " skipped (already there)");
             if (failed > 0) parts.Add(failed + " failed");
             if (canceled > 0) parts.Add(canceled + " not exported (stopped)");
             string folderText = folders.Count == 1 ? " to " + folders[0] : folders.Count > 1 ? " to " + Plural(folders.Count, "folder") : "";
             string root = CommonFolder(folders);
             // The report and zip go with the files, in the deepest folder that holds them all.
-            if (written > 0 && root.Length > 0 && (settings.ExportReport || settings.ExportZip))
+            if (package.Count > 0 && root.Length > 0 && (settings.ExportReport || settings.ExportZip))
             {
-                var writtenFiles = results.Where(result => result != null && (string)result["status"] == "ok").Select(result => (string)result["file"]).ToList();
+                var writtenFiles = package.Select(result => (string)result["file"]).ToList();
                 try
                 {
                     if (settings.ExportReport)
@@ -413,7 +448,7 @@ namespace AutoExport
                 }
                 catch (Exception error) { current.Warnings.Add("The zip couldn't be written: " + error.Message); }
             }
-            if (settings.OpenFolder && written > 0 && root.Length > 0)
+            if (settings.OpenFolder && package.Count > 0 && root.Length > 0)
                 try { OpenFolder(root); } catch (Exception) { }
             return new {
                 type = "exported", ok = failed == 0, message = String.Join(", ", parts) + folderText + ".", folder = root, results

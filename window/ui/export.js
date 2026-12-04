@@ -138,6 +138,7 @@ function finishFollowed(message) {
 }
 
 $("#export").addEventListener("click", () => exportFiles());
+$("#skip-unchanged").addEventListener("change", () => { settings.SkipUnchanged = $("#skip-unchanged").checked; update(); });
 // The hours move on: the list is brought up to date when it's opened, and the button says the time chosen.
 for (const event of ["focus", "pointerdown", "keydown"]) $("#export-when").addEventListener(event, () => { if (!busy) renderWhen(); });
 $("#export-when").addEventListener("change", update);
@@ -255,6 +256,7 @@ function syncControls() {
     $("#uncheck-excluded").checked = Boolean(settings.UncheckExcluded);
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
     $("#export-in-my-solidworks").checked = Boolean(settings.ExportInMySolidWorks);
+    $("#skip-unchanged").checked = Boolean(settings.SkipUnchanged);
     $("#label-combined").checked = Boolean(settings.LabelCombined);
     $("#plate-flats").checked = Boolean(settings.PlateFlats);
     renderLibraryFolders();

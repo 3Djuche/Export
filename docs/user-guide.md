@@ -242,6 +242,16 @@ in a SolidWorks of its own, out of sight, so yours stays free: keep working, or 
 The progress bar and status line follow it; **Stop** finishes the file being written and stops there. See
 [Exports in the background](#exports-in-the-background).
 
+**Skip unchanged** (beside Export) leaves files that would come out the same as last time: the file is still there,
+nothing it's made from has been saved since, and the settings that change what's in a file (bend lines and notes, DXF
+and STEP versions, flat-pattern options, labels, plates, 3D format options, the build quantity) are the same. A
+part's files are made from the part; an assembly's own files (its STEP, its one DXF of every flat pattern) from the
+assembly and every file in it; a drawing from itself and its models. A row whose files are all unchanged isn't opened,
+which is where the time goes. Unchanged files are listed as "Unchanged since its last export", and still go in the
+report and zip. Changing a name or folder makes a new file, which is exported. Auto Export keeps what each file was
+made from in `%LOCALAPPDATA%\AutoExport\exported.json`; it starts recording with this version, so the first export
+after updating writes everything.
+
 To export in your own SolidWorks instead, tick Settings > Export options > Where exports run > **Export in my SolidWorks**.
 Then SolidWorks is busy until it finishes, and nothing is saved for it. For each row, Auto Export opens the model in its
 own window if it isn't already, switches it to the row's configuration, writes its files, switches it back and closes

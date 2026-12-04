@@ -354,3 +354,25 @@ test("The Exports page lists running, waiting and finished exports, removes and 
     assert.equal(app.$("#main-page").hidden, false);
     assert.equal(app.$("#exports-panel").hidden, true);
 });
+
+test("Skip unchanged is a checkbox beside Export, kept with the settings, and unchanged files say so", async () => {
+    let request;
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+        if (message.Action !== "export") return null;
+        request = message;
+        return {type: "exported", ok: true, message: "1 file exported in 3 s, " + (message.Outputs.length - 1) + " unchanged.", folder: "C:\\Jobs\\Exports",
+            results: message.Outputs.map((output, index) => index === 0 ? {status: "ok", file: output.File, message: ""}
+                : {status: "skipped", unchanged: true, file: output.File, message: "Unchanged since its last export."})};
+    }});
+    assert.equal(app.$("#skip-unchanged").checked, false);
+    app.$("#skip-unchanged").click();
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(request.Settings.SkipUnchanged, true);
+    assert.match(app.$("#host-status").textContent, /unchanged/);
+    app.row("Bracket").click();
+    assert.match(app.$("#file-list").textContent, /Unchanged since its last export/);
+
+    const again = await openWindow({scan: scanOf(assembly()), settings: {SkipUnchanged: true}});
+    assert.equal(again.$("#skip-unchanged").checked, true);
+});
