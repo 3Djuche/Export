@@ -1,5 +1,5 @@
 // Loads the window (window/ui) in jsdom with a simulated add-in in place of SolidWorks.
-const {JSDOM} = require("jsdom");
+const {JSDOM, VirtualConsole} = require("jsdom");
 const fs = require("fs");
 const path = require("path");
 
@@ -56,7 +56,15 @@ function scanOf(rows, extra = {}) {
 // Opens the window on `scan`. `respond(message)` may return the add-in's reply to a request.
 async function openWindow({scan, respond, settings = {}, presets = [], activePreset = ""} = {}) {
     const html = fs.readFileSync(path.join(ui, "index.html"), "utf8").replace(/<script[^>]*src=[^>]*><\/script>/g, "");
-    const dom = new JSDOM(html, {runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/"});
+    // Scripts run as the page's own (each its own <script>, sharing the page's global scope), so one that uses another
+    // before it has loaded fails here as it would in the window. Their errors fail the test.
+    const scriptErrors = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on("jsdomError", error => {
+        if (/^Uncaught/.test(error.message)) scriptErrors.push(error.detail ?? error);
+        else if (!/Not implemented/.test(error.message)) console.error(error);
+    });
+    const dom = new JSDOM(html, {runScripts: "dangerously", pretendToBeVisual: true, url: "http://localhost/", virtualConsole});
     const window = dom.window;
     // jsdom has no canvas: the viewer falls back to drawing nothing, but still shows and hides.
     window.HTMLCanvasElement.prototype.getContext = () => null;
@@ -99,8 +107,14 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
             if (reply) setTimeout(() => push({requestId: message.RequestId, ...reply}), 2);
         }
     }}};
-    window.eval(fs.readFileSync(path.join(ui, "viewer.js"), "utf8"));
-    window.eval(fs.readFileSync(path.join(ui, "window.js"), "utf8"));
+    // The page's scripts, in the order index.html loads them.
+    const scripts = [...fs.readFileSync(path.join(ui, "index.html"), "utf8").matchAll(/<script src="([^"]+)"/g)].map(match => match[1]);
+    for (const script of scripts) {
+        const element = window.document.createElement("script");
+        element.textContent = fs.readFileSync(path.join(ui, script), "utf8");
+        window.document.head.append(element);
+        if (scriptErrors.length) throw new Error(script + ": " + scriptErrors[0]);
+    }
     const $ = selector => window.document.querySelector(selector);
     const $$ = selector => [...window.document.querySelectorAll(selector)];
     const fire = (element, type) => element.dispatchEvent(new window.Event(type, {bubbles: true}));

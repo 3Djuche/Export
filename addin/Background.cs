@@ -17,7 +17,7 @@ namespace AutoExport
 {
     // Exports run by a program of their own (AutoExport.Worker.exe) in a SolidWorks it starts out of sight, so the
     // user's SolidWorks stays free, and a crash of that SolidWorks costs no more than the file it was writing. The
-    // window's Export (and Tonight, and Batch) add jobs to a list (Overnight.cs), which the background program runs
+    // window's Export (and Batch) add jobs to a list (Queue.cs), which the background program runs
     // one after another. For each job it:
     //   - opens the scanned document (as saved on disk) in the same configuration in its SolidWorks, and scans it as
     //     the window did, so the window's files find the same rows;
@@ -56,7 +56,7 @@ namespace AutoExport
             // The document's title, and when the job was added.
             public string Title { get; set; }
             public string Queued { get; set; }
-            // "now", or the local time to run it ("2026-12-03T17:00:00"); an older Tonight job's "tonight" runs at 10 PM.
+            // "now", or the local time to run it ("2026-12-03T17:00:00").
             public string RunAt { get; set; }
         }
 
@@ -268,7 +268,7 @@ namespace AutoExport
                     backgroundParts += rowsInChunk.Count;
 
                     // Gone, not answering, or still running with the assembly no longer open in it (it was found
-                    // emptied once, partway through an overnight run): any of these starts a fresh SolidWorks.
+                    // emptied once, partway through a run): any of these starts a fresh SolidWorks.
                     bool exited = solidWorks.HasExited, answers = !exited && Responds(app);
                     bool emptied = answers && !IsOpen(current.Document);
                     bool faulted = answers && !emptied && current.SolidWorksFaulted;

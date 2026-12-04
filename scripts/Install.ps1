@@ -34,11 +34,9 @@ if ($Uninstall) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
     if ((Test-Path -LiteralPath $destination) -and -not (Get-ChildItem -LiteralPath $destination -Force)) { Remove-Item -LiteralPath $destination }
-    # The scheduled task for exports set for later, and the earlier version's Tonight task, if the add-in made them.
-    foreach ($task in 'Auto Export scheduled', 'Auto Export overnight') {
-        & schtasks.exe /Query /TN $task *> $null
-        if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN $task /F | Out-Null }
-    }
+    # The scheduled task for exports set for later, if the add-in made one.
+    & schtasks.exe /Query /TN 'Auto Export scheduled' *> $null
+    if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN 'Auto Export scheduled' /F | Out-Null }
     Write-Host 'Auto Export was uninstalled.'
     return
 }

@@ -1,0 +1,616 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SolidWorks.Interop.swpublished;
+
+namespace AutoExport
+{
+    // Exporting: each row's files in turn, opening and closing what it needs, and the summary of what came of it.
+    public sealed partial class AddIn
+    {
+        private sealed class FormatInfo
+        {
+            public string Key, Name, PartExtension, AssemblyExtension, Folder;
+            public FormatInfo(string key, string name, string part, string assembly, string folder)
+            {
+                Key = key; Name = name; PartExtension = part; AssemblyExtension = assembly; Folder = folder;
+            }
+        }
+
+        // SolidWorks picks the format from the file extension. Options not set here (STL resolution, IGES surfaces,
+        // Parasolid version and so on) come from SolidWorks' own Tools > Options > Export settings.
+        private static readonly FormatInfo[] Formats = {
+            new FormatInfo("step", "STEP", ".step", ".step", "STEP"),
+            new FormatInfo("iges", "IGES", ".igs", ".igs", "IGES"),
+            new FormatInfo("x_t", "Parasolid (x_t)", ".x_t", ".x_t", "Parasolid"),
+            new FormatInfo("x_b", "Parasolid binary (x_b)", ".x_b", ".x_b", "Parasolid"),
+            new FormatInfo("sat", "ACIS (sat)", ".sat", ".sat", "ACIS"),
+            new FormatInfo("stl", "STL", ".stl", ".stl", "STL"),
+            new FormatInfo("3mf", "3MF", ".3mf", ".3mf", "3MF"),
+            new FormatInfo("amf", "AMF", ".amf", ".amf", "AMF"),
+            new FormatInfo("wrl", "VRML", ".wrl", ".wrl", "VRML"),
+            new FormatInfo("3dxml", "3D XML", ".3dxml", ".3dxml", "3D XML"),
+            new FormatInfo("edrawings", "eDrawings", ".eprt", ".easm", "eDrawings")
+        };
+
+        // The DXF/DWG versions SolidWorks writes (swDxfFormat_e values), for its swDxfVersion setting.
+        private static readonly KeyValuePair<string, string>[] DxfVersions = {
+            new KeyValuePair<string, string>("R12", "R12"),
+            new KeyValuePair<string, string>("R13", "R13"),
+            new KeyValuePair<string, string>("R14", "R14"),
+            new KeyValuePair<string, string>("R2000", "R2000-2002"),
+            new KeyValuePair<string, string>("R2004", "R2004-2006"),
+            new KeyValuePair<string, string>("R2007", "R2007-2009"),
+            new KeyValuePair<string, string>("R2010", "R2010-2012"),
+            new KeyValuePair<string, string>("R2013", "R2013-2017"),
+            new KeyValuePair<string, string>("R2018", "R2018 and later")
+        };
+
+        private static int DxfVersionValue(string key)
+        {
+            int index = Array.FindIndex(DxfVersions, version => version.Key == key);
+            return index < 0 ? 3 : index;
+        }
+
+        // Flat-pattern contents for ExportToDWG2 (its SheetMetalOptions bitmask). Geometry is always included.
+        internal const int FlatGeometry = 1, FlatHiddenEdges = 2, FlatBendLines = 4, FlatSketches = 8,
+            FlatCoplanarFaces = 16, FlatLibraryFeatures = 32, FlatFormingTools = 64;
+        private const int FlatOptionMask = 127;
+        // ExportToDWG2's action for exporting a sheet-metal flat pattern (swExportToDWG_e.swExportToDWG_ExportSheetMetal).
+        private const int ExportSheetMetal = 1;
+
+        // A model made ready to export: open in a window, active, and in the row's configuration. Release puts back
+        // what Prepare changed.
+        private sealed class Prepared
+        {
+            public IModelDoc2 Model;
+            public bool WasVisible;
+            // Opened in a window of its own here, so Release closes that window again.
+            public bool Opened;
+            public string Configuration;
+        }
+
+        // A part that isn't open in a window of its own is opened in one for its export. (Exporting it where the
+        // assembly has it loaded, without a window, was tried: its first flat-pattern export failed just the same,
+        // and SolidWorks' memory grew by about 250 MB a part until it crashed after 21 parts; with a window of its
+        // own, memory stayed level over 23 parts.)
+        private Prepared Prepare(Row row)
+        {
+            var model = row.Model;
+            try { model.GetTitle(); }
+            catch (Exception) { throw new InvalidOperationException(row.Title + " is no longer open. Click Refresh and try again."); }
+            var prepared = new Prepared { Model = model, WasVisible = model.Visible };
+            if (!prepared.WasVisible && !row.Virtual && File.Exists(row.Path))
+            {
+                int errors = 0, warnings = 0;
+                var opened = app.OpenDoc6(row.Path, row.Kind == "assembly" ? (int)swDocumentTypes_e.swDocASSEMBLY : (int)swDocumentTypes_e.swDocPART,
+                    (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings) as IModelDoc2;
+                if (opened != null) { prepared.Model = model = opened; prepared.Opened = true; }
+            }
+            // A virtual component can't be opened in a window of its own (it has no file), so it's exported where it's
+            // loaded, in the assembly, without being activated.
+            if (model.Visible)
+            {
+                int activation = 0;
+                try { app.ActivateDoc3(model.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); }
+                catch (COMException) { }
+            }
+            prepared.Configuration = ActiveConfiguration(model);
+            if (!Activate(model, row.Configuration))
+                throw new InvalidOperationException("SolidWorks couldn't switch " + row.Title + " to configuration " + row.Configuration + ".");
+            // A part opened here from an assembly, or switched to another configuration, isn't really rebuilt
+            // (activation asks for no rebuild, and SolidWorks doesn't flag it out of date, so EditRebuild3 does
+            // nothing); SolidWorks' flat-pattern export fails on such a part after some seconds, and is unstable
+            // after. A full rebuild (ForceRebuild3) fixes that, at a second or two per part. A part that was already
+            // open in its own window, in its configuration, only gets what's out of date rebuilt.
+            bool full = prepared.Opened || !String.Equals(prepared.Configuration, row.Configuration, StringComparison.Ordinal);
+            ExportLog.Note("  rebuilding " + row.Title + " [" + row.Configuration + "]" + (full ? " in full" : ""));
+            if (full) LateCall(model, "ForceRebuild3", false); else LateCall(model, "EditRebuild3");
+            // And drawn once, as a window SolidWorks has just opened hasn't been yet.
+            if (prepared.Opened) LateCall(model, "GraphicsRedraw2");
+            ExportLog.Note("  rebuilt");
+            return prepared;
+        }
+
+        // In the background SolidWorks, a call that failed inside SolidWorks (RPC_E_SERVERFAULT) or lost it
+        // (disconnected, unavailable, call failed) leaves the part, or SolidWorks, unusable: true, and noted, when
+        // `message` says so.
+        private static bool NoteFault(Session current, string message)
+        {
+            if (!current.StopIfDocumentCloses || current.SolidWorksFaulted || String.IsNullOrEmpty(message)) return false;
+            var faults = new[] { "0x80010105", "0x80010108", "0x800706BA", "0x800706BE" };
+            if (!faults.Any(code => message.IndexOf(code, StringComparison.OrdinalIgnoreCase) >= 0)) return false;
+            current.SolidWorksFaulted = true;
+            ExportLog.Note("  SolidWorks failed inside (" + message + "); stopping here, so what's left is exported in a fresh SolidWorks.");
+            return true;
+        }
+
+        private void Release(Session current, Prepared prepared)
+        {
+            if (prepared.Configuration != null) SwitchBack(current, prepared.Model, prepared.Configuration);
+            // Closing the window of a component's model leaves it loaded in the assembly, as it was before. A model that
+            // wasn't opened here (a virtual component, exported where it's loaded) is left alone.
+            bool openedLater = false;
+            try { openedLater = OpenedForExport.Remove(prepared.Model.GetTitle()); } catch (Exception) { }
+            if (prepared.Opened || openedLater)
+                try { app.CloseDoc(prepared.Model.GetTitle()); } catch (Exception) { }
+            // Every face, body and feature read from the part holds SolidWorks' object alive until .NET lets go of it,
+            // which over a long export is thousands of them; they're let go of after each part, so SolidWorks can
+            // free them.
+            prepared.Model = null;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            ExportLog.Note("  SolidWorks is using " + (System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / (1024 * 1024)) +
+                " MB, " + OpenDocumentCount() + " documents open");
+        }
+
+        // Titles of parts opened in a window of their own partway through their export (EnsureWindow), which Release
+        // closes again.
+        private static readonly HashSet<string> OpenedForExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Opens a part that's being exported where the assembly has it loaded in a window of its own, activated and
+        // rebuilt, as exports were before; true when it did (false when it already has one or can't have one).
+        private static bool EnsureWindow(IModelDoc2 model)
+        {
+            try { if (model.Visible || SolidWorksApp == null) return false; } catch (COMException) { return false; }
+            string path = SafePath(model);
+            if (String.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            string configuration = ActiveConfiguration(model);
+            ExportLog.Note("  opening " + Path.GetFileName(path) + " in a window of its own");
+            int errors = 0, warnings = 0;
+            var opened = SolidWorksApp.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "",
+                ref errors, ref warnings) as IModelDoc2;
+            if (opened == null) return false;
+            OpenedForExport.Add(opened.GetTitle());
+            int activation = 0;
+            try { SolidWorksApp.ActivateDoc3(opened.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); }
+            catch (COMException) { }
+            Activate(opened, configuration);
+            LateCall(opened, "ForceRebuild3", false);
+            return true;
+        }
+
+        private static int OpenDocumentCount()
+        {
+            try
+            {
+                var documents = SolidWorksApp == null ? null : SolidWorksApp.GetDocuments() as object[];
+                return documents == null ? 0 : documents.Length;
+            }
+            catch (COMException) { return 0; }
+        }
+
+        private object Export(Session current, Output[] outputs, ExportSettings settings, int build, string[][] report)
+        {
+            outputs = outputs ?? new Output[0];
+            if (outputs.Length == 0) throw new InvalidOperationException("Nothing to export. Check some rows and choose a format.");
+            if (current.Document == null || !IsOpen(current.Document))
+                throw new InvalidOperationException("The scanned document is no longer open. Choose one and try again.");
+            current.Cancel = false;
+            Exporting = true;
+            try { return ExportFiles(current, outputs, settings, build, report); }
+            finally { Exporting = false; }
+        }
+
+        private object ExportFiles(Session current, Output[] outputs, ExportSettings settings, int build, string[][] report)
+        {
+            PartBendsCache.Clear();
+            OpenedForExport.Clear();
+            ExportLog.Start("Export of " + outputs.Length + " files from " + current.DocumentTitle + " (bend styling " + settings.BendStyling +
+                ", bend notes " + settings.BendNotes + ", plates " + settings.PlateFlats + ", flat options " + settings.FlatOptions + ")");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var results = new Dictionary<string, object>[outputs.Length];
+            current.LastResults = results;
+            int done = 0, written = 0, skipped = 0, failed = 0;
+            var folders = new List<string>();
+
+            var active = app.ActiveDoc as IModelDoc2;
+            int stepAP = settings.StepAP, dxfVersion = DxfVersionValue(settings.DxfVersion);
+            int oldStep = app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP);
+            int oldDxf = app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion);
+            bool anyStep = outputs.Any(output => output.Kind == "model" && output.Format == "step");
+            Action restoreOptions = null;
+            // An assembly saved as STL or VRML is one file only with SolidWorks' "Save all components of an assembly in a
+            // single file" on; otherwise it writes a file per component, under other names. It's turned on for the export.
+            var singleFile = new List<KeyValuePair<int, bool>>();
+            var toggles = new List<KeyValuePair<string, int>> {
+                new KeyValuePair<string, int>("stl", (int)swUserPreferenceToggle_e.swSTLComponentsIntoOneFile),
+                new KeyValuePair<string, int>("wrl", (int)swUserPreferenceToggle_e.swExportVrmlAllComponentsInSingleFile) };
+            // IGES has the same setting; it's looked up by name, as not every SolidWorks has it.
+            int? igesOneFile = IgesOneFileSetting();
+            if (igesOneFile != null) toggles.Add(new KeyValuePair<string, int>("iges", igesOneFile.Value));
+            foreach (var pair in toggles)
+            {
+                var toggle = new { Format = pair.Key, Setting = pair.Value };
+                string format = toggle.Format;
+                bool wanted = outputs.Any(output => output.Kind == "model" && output.Format == format && IsAssemblyRow(current, output.Row));
+                if (wanted) singleFile.Add(new KeyValuePair<int, bool>(toggle.Setting, app.GetUserPreferenceToggle(toggle.Setting)));
+            }
+            // Flat patterns (one per file or all in one) and drawings saved as DXF or DWG use the chosen DXF/DWG version.
+            bool anyFlat = outputs.Any(output => output.Kind == "flat" || output.Kind == "flats" ||
+                (output.Kind == "drawing" && (output.Format == "dxf" || output.Format == "dwg")));
+            try
+            {
+                if (anyStep && oldStep != stepAP &&
+                    !app.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP, stepAP))
+                    current.Warnings.Add("SolidWorks wouldn't use STEP AP" + stepAP + ", so the STEP files use AP" + oldStep + ".");
+                if (anyFlat && oldDxf != dxfVersion &&
+                    !app.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, dxfVersion))
+                    current.Warnings.Add("SolidWorks wouldn't use DXF/DWG version " + settings.DxfVersion + ", so the flat patterns use its own setting.");
+                restoreOptions = ApplyFormatOptions(current, outputs, settings);
+                foreach (var toggle in singleFile)
+                {
+                    if (toggle.Value) continue;
+                    // SetUserPreferenceToggle returns nothing, so the setting is read back to see that it took.
+                    app.SetUserPreferenceToggle(toggle.Key, true);
+                    if (!app.GetUserPreferenceToggle(toggle.Key))
+                        current.Warnings.Add("SolidWorks wouldn't save assemblies as a single STL, VRML or IGES file, so those may be split into a file per component.");
+                }
+
+                // One row at a time, so each model is opened and switched once for all of its files.
+                var groups = outputs.Select((output, index) => new { output, index }).GroupBy(entry => entry.output.Row ?? "");
+                foreach (var group in groups)
+                {
+                    if (current.SolidWorksFaulted) break;
+                    if (current.StopIfDocumentCloses && !IsOpen(current.Document))
+                    {
+                        ExportLog.Note("The assembly is no longer open in this SolidWorks; stopping here, so the rest are exported in a fresh one.");
+                        break;
+                    }
+                    Row row;
+                    DrawingRow drawing = null;
+                    if (!current.Rows.TryGetValue(group.Key, out row)) current.Drawings.TryGetValue(group.Key, out drawing);
+                    Prepared prepared = null;
+                    string problem = row == null && drawing == null ? "This row is no longer in the scan. Click Refresh and try again." : null;
+                    try
+                    {
+                        ExportLog.Note("Opening " + group.Key);
+                        if (problem == null && !current.Cancel) prepared = drawing != null ? PrepareDrawing(drawing) : Prepare(row);
+                    }
+                    catch (Exception error)
+                    {
+                        problem = error.Message;
+                        NoteFault(current, error.Message);
+                    }
+                    try
+                    {
+                        foreach (var entry in group)
+                        {
+                            if (current.SolidWorksFaulted) break;
+                            var output = entry.output;
+                            string file = output.File ?? "";
+                            var fileClock = System.Diagnostics.Stopwatch.StartNew();
+                            ExportLog.Note("File " + (done + 1) + " of " + outputs.Length + ": " + output.Kind + " " + output.Format +
+                                (String.IsNullOrEmpty(output.Item) ? "" : " [" + output.Item.Replace("\n", ", ") + "]") + " -> " + file);
+                            if (current.Cancel)
+                                results[entry.index] = Result("canceled", file, "Stopped before this file.");
+                            else if (problem != null)
+                                results[entry.index] = Result("failed", file, problem);
+                            else
+                            {
+                                try
+                                {
+                                    string target = drawing != null ? ValidateDrawingOutput(output) : ValidateOutput(output, row);
+                                    bool skip;
+                                    target = ResolveConflict(target, settings.Conflict, out skip);
+                                    if (skip) results[entry.index] = Result("skipped", target, "Already exists.");
+                                    else
+                                    {
+                                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                                        var notes = new List<string>();
+                                        if (drawing != null) WriteDrawing(prepared.Model, target);
+                                        else if (output.Kind == "flat" && output.Format == "drw")
+                                            notes = WriteFlatDrawing(prepared.Model, row, new[] { output.Item ?? "" }, target);
+                                        else if (output.Kind == "flat") notes = WriteFlat(prepared.Model, row, output.Item, target, settings);
+                                        else if (output.Kind == "flats" && output.Format == "drw")
+                                            notes = WriteFlatDrawing(prepared.Model, row, FlatItems(prepared.Model, row, settings.PlateFlats).Select(item => item.Name).ToList(), target);
+                                        else if (output.Kind == "flats")
+                                            notes = output.Format == "dwg" ? WriteCombinedDwgFile(prepared.Model, row, target, settings)
+                                                : WriteCombined(prepared.Model, row, target, settings, build);
+                                        else if (output.Kind == "asmflats") notes = WriteAssemblyFlats(current, output.Item, target, settings, build);
+                                        else if (output.Kind == "body") WriteBody(prepared.Model, row, output.Item, target);
+                                        else WriteModel(prepared.Model, target);
+                                        results[entry.index] = Result("ok", target, String.Join(" ", notes));
+                                        // Written, but SolidWorks failed inside along the way (reading its bends, say):
+                                        // the part's next files go to a fresh SolidWorks.
+                                        foreach (var note in notes) NoteFault(current, note);
+                                        string folder = Path.GetDirectoryName(target);
+                                        if (!folders.Contains(folder, StringComparer.OrdinalIgnoreCase)) folders.Add(folder);
+                                    }
+                                }
+                                catch (Exception error)
+                                {
+                                    results[entry.index] = Result("failed", file, error.Message);
+                                    if (NoteFault(current, error.Message))
+                                    {
+                                        // Not written: left unfinished, for the fresh SolidWorks.
+                                        results[entry.index] = null;
+                                        break;
+                                    }
+                                }
+                            }
+                            results[entry.index]["seconds"] = Math.Round(fileClock.Elapsed.TotalSeconds, 1);
+                            ExportLog.Note("  " + results[entry.index]["status"] + " in " + results[entry.index]["seconds"] + " s" +
+                                (String.IsNullOrEmpty(results[entry.index]["message"] as string) ? "" : ": " + results[entry.index]["message"]));
+                            string status = (string)results[entry.index]["status"];
+                            if (status == "ok") written++; else if (status == "skipped") skipped++; else if (status == "failed") failed++;
+                            done++;
+                            Push(current, new { type = "progress", push = true, done = current.ProgressOffset + done,
+                                total = current.ProgressTotal > 0 ? current.ProgressTotal : outputs.Length,
+                                file = (string)results[entry.index]["file"], status });
+                        }
+                    }
+                    finally
+                    {
+                        ExportLog.Note("Done with " + group.Key + "; closing what was opened for it.");
+                        if (prepared != null) Release(current, prepared);
+                    }
+                }
+            }
+            finally
+            {
+                if (anyStep) app.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP, oldStep);
+                if (anyFlat) app.SetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swDxfVersion, oldDxf);
+                foreach (var toggle in singleFile) if (!toggle.Value) app.SetUserPreferenceToggle(toggle.Key, false);
+                if (restoreOptions != null) restoreOptions();
+                if (active != null && IsOpen(active))
+                {
+                    int activation = 0;
+                    try { app.ActivateDoc3(active.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); }
+                    catch (Exception) { }
+                }
+            }
+
+            return Summarize(current, results, settings, report, clock.Elapsed.TotalSeconds);
+        }
+
+        // The export's answer to the window: what was written, skipped and failed, with the report and zip when asked.
+        private object Summarize(Session current, Dictionary<string, object>[] results, ExportSettings settings, string[][] report, double seconds)
+        {
+            int written = results.Count(result => result != null && (string)result["status"] == "ok");
+            int skipped = results.Count(result => result != null && (string)result["status"] == "skipped");
+            int failed = results.Count(result => result != null && (string)result["status"] == "failed");
+            var folders = results.Where(result => result != null && (string)result["status"] == "ok")
+                .Select(result => Path.GetDirectoryName((string)result["file"])).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            int canceled = results.Length - written - skipped - failed;
+            var parts = new List<string> { Plural(written, "file") + " exported in " + Duration(seconds) };
+            if (skipped > 0) parts.Add(skipped + " skipped (already there)");
+            if (failed > 0) parts.Add(failed + " failed");
+            if (canceled > 0) parts.Add(canceled + " not exported (stopped)");
+            string folderText = folders.Count == 1 ? " to " + folders[0] : folders.Count > 1 ? " to " + Plural(folders.Count, "folder") : "";
+            string root = CommonFolder(folders);
+            // The report and zip go with the files, in the deepest folder that holds them all.
+            if (written > 0 && root.Length > 0 && (settings.ExportReport || settings.ExportZip))
+            {
+                var writtenFiles = results.Where(result => result != null && (string)result["status"] == "ok").Select(result => (string)result["file"]).ToList();
+                try
+                {
+                    if (settings.ExportReport)
+                    {
+                        string reportFile = WriteReport(root, current.DocumentTitle, results, report ?? new string[0][]);
+                        writtenFiles.Add(reportFile);
+                        parts.Add("a report (" + Path.GetFileName(reportFile) + ")");
+                    }
+                }
+                catch (Exception error) { current.Warnings.Add("The export report couldn't be written: " + error.Message); }
+                try
+                {
+                    if (settings.ExportZip)
+                        parts.Add("zipped as " + Path.GetFileName(WriteZip(root, current.DocumentTitle, writtenFiles)));
+                }
+                catch (Exception error) { current.Warnings.Add("The zip couldn't be written: " + error.Message); }
+            }
+            if (settings.OpenFolder && written > 0 && root.Length > 0)
+                try { OpenFolder(root); } catch (Exception) { }
+            return new {
+                type = "exported", ok = failed == 0, message = String.Join(", ", parts) + folderText + ".", folder = root, results
+            };
+        }
+
+        private static bool IsAssemblyRow(Session current, string key)
+        {
+            Row row;
+            return key != null && current.Rows.TryGetValue(key, out row) && row.Kind == "assembly";
+        }
+
+        // How long an export took, as people say it: 8.4 s, 3 min 12 s.
+        internal static string Duration(double seconds)
+        {
+            if (seconds < 60) return seconds.ToString(seconds < 10 ? "0.0" : "0", System.Globalization.CultureInfo.InvariantCulture) + " s";
+            int whole = (int)Math.Round(seconds);
+            return whole / 60 + " min " + whole % 60 + " s";
+        }
+
+        private static Dictionary<string, object> Result(string status, string file, string message)
+        {
+            return new Dictionary<string, object> { { "status", status }, { "file", file }, { "message", message } };
+        }
+
+        // The deepest folder that holds every file written, for Open folder.
+        internal static string CommonFolder(List<string> folders)
+        {
+            if (folders.Count == 0) return "";
+            var common = folders[0].TrimEnd('\\').Split('\\');
+            int length = common.Length;
+            foreach (var folder in folders.Skip(1))
+            {
+                var parts = folder.TrimEnd('\\').Split('\\');
+                length = Math.Min(length, parts.Length);
+                for (int i = 0; i < length; i++)
+                    if (!String.Equals(parts[i], common[i], StringComparison.OrdinalIgnoreCase)) { length = i; break; }
+            }
+            if (length == 0) return "";
+            string path = String.Join("\\", common.Take(length));
+            return path.EndsWith(":") ? path + "\\" : path;
+        }
+
+        // The window builds every path; the add-in checks it before writing anything: a full path, a file name
+        // Windows accepts, and the extension that matches the format.
+        private static string ValidateOutput(Output output, Row row)
+        {
+            string file = output.File ?? "";
+            if (file.Trim().Length == 0) throw new InvalidOperationException("No file name was given.");
+            string expected;
+            if (output.Kind == "asmflats")
+            {
+                if (row != null && row.Kind != "assembly") throw new InvalidOperationException(row.Title + " isn't an assembly.");
+                if (output.Format != "dxf") throw new InvalidOperationException("An assembly's flat patterns can only be put in one DXF.");
+                expected = ".dxf";
+            }
+            else if (output.Kind == "flats")
+            {
+                if (row != null && row.Kind != "part") throw new InvalidOperationException(row.Title + " isn't a part, so it has no flat patterns.");
+                expected = FlatExtension(output.Format);
+            }
+            else if (output.Kind == "flat")
+            {
+                expected = FlatExtension(output.Format);
+            }
+            else if (output.Kind == "body")
+            {
+                var format = Formats.FirstOrDefault(candidate => candidate.Key == output.Format);
+                if (format == null) throw new InvalidOperationException("Unknown format " + output.Format + ".");
+                if (row != null && row.Kind != "part") throw new InvalidOperationException(row.Title + " isn't a part, so it has no bodies.");
+                if (String.IsNullOrEmpty(output.Item)) throw new InvalidOperationException("No body was named.");
+                expected = format.PartExtension;
+            }
+            else if (output.Kind == "model")
+            {
+                var format = Formats.FirstOrDefault(candidate => candidate.Key == output.Format);
+                if (format == null) throw new InvalidOperationException("Unknown format " + output.Format + ".");
+                expected = row != null && row.Kind == "assembly" ? format.AssemblyExtension : format.PartExtension;
+            }
+            else throw new InvalidOperationException("Unknown kind of export: " + output.Kind + ".");
+            return CheckPath(file, expected);
+        }
+
+        private static string FlatExtension(string format)
+        {
+            if (format == "dxf" || format == "dwg") return "." + format;
+            if (format == "drw") return ".slddrw";
+            throw new InvalidOperationException("Unknown flat-pattern format " + format + ".");
+        }
+
+        private static string ValidateDrawingOutput(Output output)
+        {
+            if (output.Kind != "drawing") throw new InvalidOperationException("A drawing can only be saved as a drawing.");
+            var format = DrawingFormats.FirstOrDefault(candidate => candidate.Key == output.Format);
+            if (format == null) throw new InvalidOperationException("Unknown drawing format " + output.Format + ".");
+            return CheckPath(output.File ?? "", format.PartExtension);
+        }
+
+        internal static string CheckPath(string file, string extension)
+        {
+            if (file.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathRooted(file) || file.StartsWith("\\\\?\\"))
+                throw new InvalidOperationException("Not a usable path: " + file);
+            string full = Path.GetFullPath(file);
+            string name = Path.GetFileName(full);
+            if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Trim().TrimEnd('.').Length == 0)
+                throw new InvalidOperationException("Not a usable file name: " + name);
+            if (!String.Equals(Path.GetExtension(full), extension, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(name + " should end in " + extension + ".");
+            if (full.Length >= 260)
+                throw new InvalidOperationException("The path is too long for SolidWorks (" + full.Length + " characters): " + full);
+            return full;
+        }
+
+        // What to do when the file is already there: "replace" it, "skip" it, or "number" (keep both, as "Name (2)").
+        internal static string ResolveConflict(string path, string policy, out bool skip)
+        {
+            skip = false;
+            if (!File.Exists(path)) return path;
+            if (policy == "skip") { skip = true; return path; }
+            if (policy != "number") return path;
+            string folder = Path.GetDirectoryName(path), stem = Path.GetFileNameWithoutExtension(path), extension = Path.GetExtension(path);
+            for (int number = 2; ; number++)
+            {
+                string candidate = Path.Combine(folder, stem + " (" + number + ")" + extension);
+                if (!File.Exists(candidate)) return candidate;
+            }
+        }
+
+        private static void WriteModel(IModelDoc2 model, string file)
+        {
+            int errors = 0, warnings = 0;
+            bool ok = model.Extension.SaveAs(file, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy), null, ref errors, ref warnings);
+            if (!ok || errors != 0 || !File.Exists(file))
+                throw new InvalidOperationException("SolidWorks couldn't export " + Path.GetFileName(file) + SaveError(errors) + ".");
+        }
+
+        private static string SaveError(int errors)
+        {
+            // swFileSaveError_e bits.
+            if (errors == 0) return "";
+            if ((errors & 16) != 0) return " (the file is open in another program)";
+            if ((errors & 2) != 0) return " (the file is read-only)";
+            if ((errors & 32) != 0) return " (this SolidWorks can't save that format)";
+            if ((errors & 8) != 0) return " (the name contains @)";
+            return " (SolidWorks error " + errors + ")";
+        }
+
+        // One body on its own: a copy of it goes into a new, unsaved part (from SolidWorks' default part template),
+        // which is exported and closed. The copy is plain geometry in the part's coordinates; it doesn't keep the
+        // part's features, colors or material.
+        private void WriteBody(IModelDoc2 model, Row row, string item, string file)
+        {
+            var part = model as IPartDoc;
+            if (part == null) throw new InvalidOperationException(row.Title + " isn't a part, so it has no bodies.");
+            var body = FindBody(model, part, item);
+            if (body == null) throw new InvalidOperationException(item + " is no longer in " + row.Title + ". Click Refresh.");
+            var copy = body.Copy() as IBody2;
+            if (copy == null) throw new InvalidOperationException("SolidWorks couldn't copy " + item + " to export it.");
+            string template = app.GetUserPreferenceStringValue((int)swUserPreferenceStringValue_e.swDefaultTemplatePart);
+            if (String.IsNullOrEmpty(template) || !File.Exists(template))
+                throw new InvalidOperationException("Exporting a single body needs SolidWorks' default part template, and none is set. " +
+                    "Choose one in Tools > Options > System Options > Default Templates.");
+            // The temporary part is made without a window, so nothing flashes up for each body; SolidWorks' own setting
+            // for new parts is put back straight after.
+            bool shown = app.GetDocumentVisible((int)swDocumentTypes_e.swDocPART);
+            app.DocumentVisible(false, (int)swDocumentTypes_e.swDocPART);
+            IModelDoc2 temporary;
+            try { temporary = app.NewDocument(template, 0, 0, 0) as IModelDoc2; }
+            finally { app.DocumentVisible(shown, (int)swDocumentTypes_e.swDocPART); }
+            if (temporary == null) throw new InvalidOperationException("SolidWorks couldn't make a new part to export " + item + " from.");
+            string title = temporary.GetTitle();
+            try
+            {
+                var feature = ((IPartDoc)temporary).CreateFeatureFromBody3(copy, false, 0) as IFeature;
+                if (feature == null) throw new InvalidOperationException("SolidWorks couldn't put a copy of " + item + " into a new part to export it.");
+                WriteModel(temporary, file);
+            }
+            finally
+            {
+                try { app.QuitDoc(title); } catch (Exception) { }
+                int activation = 0;
+                try { app.ActivateDoc3(model.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); }
+                catch (Exception) { }
+            }
+        }
+
+        // The body a body row stands for: its cut-list item's first body or, in a part with no cut list, the solid
+        // body with that name (the same way the scan listed them).
+        private static IBody2 FindBody(IModelDoc2 model, IPartDoc part, string item)
+        {
+            var items = CutListItems(model, false);
+            var match = items.FirstOrDefault(candidate => candidate.Feature.Name == item);
+            if (match != null) return match.Bodies.OfType<IBody2>().FirstOrDefault();
+            // A body named for itself (a part with no cut list, or a one-body part listed by its body).
+            var bodies = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            return bodies == null ? null : bodies.OfType<IBody2>().FirstOrDefault(candidate => candidate.Name == item);
+        }
+    }
+}

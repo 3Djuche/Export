@@ -11,7 +11,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $ui = Join-Path $root 'window'
-# Every .cs file in addin\ (AutoExport.cs, and Dxf.cs for finishing flat-pattern DXF files).
+# Every .cs file in addin\ (the add-in's one class, AddIn, split by area; see the README).
 $source = @(Get-ChildItem -LiteralPath (Join-Path $root 'addin') -Filter '*.cs' -File | ForEach-Object FullName)
 $dll = Join-Path $out 'AutoExport.dll'
 $common = @('/nologo', '/target:library', '/platform:x64', '/optimize+', "/out:$dll",
@@ -26,7 +26,7 @@ if ($LASTEXITCODE) {
     & $compiler @common ($interop | ForEach-Object { "/reference:$_" }) $source
     if ($LASTEXITCODE) { throw 'SolidWorks add-in compilation failed.' }
 }
-# The background export program: a small .exe that runs an export in a SolidWorks of its own (addin\Background.cs).
+# The background export program: a small .exe that runs the export queue in a SolidWorks of its own (addin\Queue.cs).
 $worker = Join-Path $out 'AutoExport.Worker.exe'
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$worker" "/reference:$dll" ($interop | ForEach-Object { "/reference:$_" }) (Join-Path $root 'worker\Worker.cs')
 if ($LASTEXITCODE) { throw 'Background export program compilation failed.' }

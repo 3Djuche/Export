@@ -92,22 +92,46 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | Folder | What's in it |
 |---|---|
 | (top) | `Build.cmd`, `Test.cmd`, `Install.cmd` and `Package.cmd` (double-click these) and this README |
-| `addin/` | The SolidWorks add-in (`AutoExport.cs`, and `Dxf.cs`, which finishes flat-pattern DXF files), built as `AutoExport.dll` |
-| `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`) |
+| `addin/` | The SolidWorks add-in, built as `AutoExport.dll` (see the add-in's files below) |
+| `worker/` | `Worker.cs`, built as `AutoExport.Worker.exe`: the background program that runs the export queue |
+| `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`, see below) |
 | `icons/window/` | The window's icons; Build copies them into `window/ui/icons` |
 | `icons/app/` | The program icon: `auto-export.svg` (master), `auto-export.png` and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
 | `icons/addin/` | The program icon as PNGs for the SolidWorks menu and Add-Ins list |
 | `scripts/` | The PowerShell scripts the .cmd files run |
 | `installer/` | The Inno Setup script (`AutoExport.iss`) |
-| `tests/` | Add-in and window tests |
+| `tests/` | Add-in tests (`addin/`) and window tests (`*.test.js`, with `harness.js` and `fixtures.js`) |
 | `docs/` | The user guide and `ICON-CREDITS.md` |
 | `build/` | Everything Build makes (not in git) |
+
+**The add-in's files** (`addin/`, one class, `AddIn`, split by area):
+
+| File | What it does |
+|---|---|
+| `AutoExport.cs` | Registration, the SolidWorks menu command, the version, and configurations |
+| `Session.cs` | Starting the window, its messages to and from the add-in, and the documents open in SolidWorks |
+| `Requests.cs` | Each request from the window, and the folder dialog |
+| `Scan.cs` | Scanning a part or assembly: rows, bodies, flat patterns, cut lists and properties |
+| `Drawings.cs`, `Preview.cs` | The models' drawings; the previews and 3D viewer data |
+| `Export.cs` | Exporting each row's files, opening and closing what it needs, and the summary |
+| `FlatPatterns.cs`, `Bends.cs` | Flat-pattern files and the SolidWorks calls behind them; reading bend lines and their angles |
+| `Plates.cs`, `FlatDrawings.cs` | Plates' flat patterns; flat-pattern drawings |
+| `Dxf.cs`, `DxfBends.cs`, `DxfCombine.cs` | Reading and writing DXF files; bend lines and notes in them; one DXF of a part's flat patterns |
+| `Queue.cs` | The list of exports (now and later), the Windows scheduled task, and the background program's loop |
+| `Background.cs` | Running one export in the background SolidWorks: starting, watching and restarting it |
+| `Settings.cs`, `FormatOptions.cs` | Settings and presets; the 3D formats' options |
+| `Batch.cs`, `Reports.cs`, `ExportLog.cs` | Batch export's folder listing; the report and zip; the export log |
+
+**The window's page** (`window/ui/`): `index.html` and `style.css`, and its scripts, loaded in this order and sharing
+one page: `viewer.js` (the 3D viewer), `window.js` (shared state and updating), `names.js` (file names, folders and
+the files to write), `table.js`, `details.js`, `host.js` (talking to the add-in), `documents.js`, `export.js`
+(Export and the Export bar), `exports-page.js`, `batch.js`, `settings.js` (with presets) and `start.js` (last).
 
 ## Tests
 
 Double-click **Test.cmd** (or run `.\scripts\Test.ps1`) after building. Neither set of tests needs SolidWorks.
 
-- **Add-in tests** (`tests/AddInTests.cs`): path checks, what happens to existing files, the Open folder choice, settings
+- **Add-in tests** (`tests/addin/`, one class split by area, run from `AddInTests.cs`): path checks, what happens to existing files, the Open folder choice, settings
   clean-up, file-name stems, Stop requests, request numbering in replies, and finishing DXF files (finding and restyling
   bend lines, adding layers and line types, lining up and writing bend notes, and combining a part's flat patterns into
   one file) on small R12 and R2000 files.
