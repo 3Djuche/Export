@@ -378,7 +378,10 @@ its own, out of sight:
 
 **Exports...** (toolbar) lists what's running (with how far it is, and **Stop**), what's waiting (**Next**, or **At**
 its time, each with **Remove**), and how the last exports went: the files written, any that failed and why, and
-**Open folder**. **Run now** starts every waiting export straight away, the later ones included.
+**Open folder**. **Run now** starts every waiting export straight away, the later ones included. An export with failures
+has **Retry N failed**: it exports just the files that failed (and any it didn't reach, if it was stopped) again,
+straight away in the background, with the same document, configuration and settings, from the files as they're saved
+now. The last 50 exports can be retried.
 
 ### Later
 

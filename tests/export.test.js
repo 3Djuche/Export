@@ -376,3 +376,31 @@ test("Skip unchanged is a checkbox beside Export, kept with the settings, and un
     const again = await openWindow({scan: scanOf(assembly()), settings: {SkipUnchanged: true}});
     assert.equal(again.$("#skip-unchanged").checked, true);
 });
+
+test("a finished export with failures offers Retry failed, which starts just those files again", async () => {
+    let state = {type: "queue", scheduled: false, running: null, jobs: [],
+        done: [{Id: "20261203-220000-000", Title: "Frame.SLDASM", Finished: "2026-12-03T22:05:00", Ok: false, Written: 9, Failed: 2, Retry: 2,
+                Message: "9 files exported in 4 min, 2 failed.", Folder: "C:\\Jobs\\Exports", Failures: []},
+               {Id: "20261203-210000-000", Title: "Cart.SLDASM", Finished: "2026-12-03T21:05:00", Ok: true, Written: 4, Failed: 0, Retry: 0,
+                Message: "4 files exported in 1 min.", Folder: "C:\\Jobs\\Exports", Failures: []}]};
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+        if (message.Action === "queueList") return state;
+        if (message.Action === "queueRetry") {
+            state = {...state, message: "Trying 2 files from Frame.SLDASM again, in the background.",
+                jobs: [{id: "20261203-221000-000", title: "Frame.SLDASM", files: 2, queued: "2026-12-03T22:10:00", runAt: "now", running: false}]};
+            return state;
+        }
+        return null;
+    }});
+    app.$("#open-exports").click();
+    await app.tick();
+    const retries = app.$$("#exports-done button[data-retry]");
+    assert.equal(retries.length, 1);
+    assert.equal(retries[0].textContent, "Retry 2 failed");
+    retries[0].click();
+    await app.tick();
+    assert.equal(app.last("queueRetry").Id, "20261203-220000-000");
+    assert.match(app.$("#exports-status").textContent, /Trying 2 files from Frame\.SLDASM again/);
+    assert.match(app.$("#exports-jobs").textContent, /Next\. 2 files/);
+    app.$("#close-exports").click();
+});

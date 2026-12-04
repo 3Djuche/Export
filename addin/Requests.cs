@@ -159,6 +159,9 @@ namespace AutoExport
                     case "queueRemove":
                         Reply(current, RemoveQueued(message.Id));
                         return;
+                    case "queueRetry":
+                        Reply(current, RetryFailed(message.Id));
+                        return;
                     case "queueRunNow":
                         Reply(current, RunAllNow());
                         return;

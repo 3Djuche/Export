@@ -9,7 +9,7 @@ function exportsWhen(text) {
     return date.toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
 }
 
-function exportsItem(name, details, button) {
+function exportsItem(name, details, ...buttons) {
     const li = document.createElement("li");
     const text = document.createElement("div");
     text.className = "grow";
@@ -17,8 +17,7 @@ function exportsItem(name, details, button) {
     title.className = "name";
     title.textContent = name;
     text.append(title, ...details);
-    li.append(text);
-    if (button) li.append(button);
+    li.append(text, ...buttons.filter(Boolean));
     return li;
 }
 
@@ -80,7 +79,17 @@ function renderExports() {
             open.dataset.folder = result.Folder;
             open.disabled = busy;
         }
-        return exportsItem(result.Title || "Export", details, open);
+        // The files that failed (or weren't reached), tried again in the background.
+        let retry = null;
+        if (result.Retry > 0) {
+            retry = document.createElement("button");
+            retry.type = "button";
+            retry.textContent = "Retry " + result.Retry + " failed";
+            retry.title = "Export just these files again, now, in the background, with the same settings";
+            retry.dataset.retry = result.Id;
+            retry.disabled = busy;
+        }
+        return exportsItem(result.Title || "Export", details, retry, open);
     }));
     $("#exports-done-none").hidden = data.done.length > 0;
     $("#exports-run-now").disabled = busy || !data.jobs.some(job => !job.running);
@@ -98,7 +107,7 @@ async function exportsAction(Action, extra = {}) {
     }
     renderExports();
     // While exports run (or are starting), the page keeps up with them.
-    if (!$("#exports-panel").hidden && (exportsList?.running || exportsList?.jobs?.some(job => job.runAt === "now") || Action === "queueRunNow"))
+    if (!$("#exports-panel").hidden && (exportsList?.running || exportsList?.jobs?.some(job => job.runAt === "now") || Action === "queueRunNow" || Action === "queueRetry"))
         exportsTimer = setTimeout(function poll() {
             if ($("#exports-panel").hidden) return;
             if (busy) { exportsTimer = setTimeout(poll, 2000); return; }
@@ -130,6 +139,8 @@ $("#exports-jobs").addEventListener("click", event => {
     if (button) exportsAction("queueRemove", {Id: button.dataset.remove});
 });
 $("#exports-done").addEventListener("click", async event => {
+    const retry = event.target.closest("button[data-retry]");
+    if (retry) { exportsAction("queueRetry", {Id: retry.dataset.retry}); return; }
     const button = event.target.closest("button[data-folder]");
     if (!button) return;
     const message = await run("openFolder", {Folder: button.dataset.folder}, "");

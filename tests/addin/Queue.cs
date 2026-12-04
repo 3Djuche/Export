@@ -116,4 +116,53 @@ static partial class AddInTests
         Equal("{\"a\":1}", lines[0]);
         Equal("\u00B0 two", lines[1]);
     }
+
+    static void RetryChoosesFailed()
+    {
+        var resultType = Nested("JobResult");
+        var result = Activator.CreateInstance(resultType, true);
+        Set(result, "Files", 4);
+        Set(result, "Answer", "{\"type\":\"exported\",\"ok\":false,\"results\":[{\"status\":\"ok\",\"file\":\"a\"},{\"status\":\"failed\",\"file\":\"b\"}," +
+            "{\"status\":\"skipped\",\"unchanged\":true,\"file\":\"c\"},{\"status\":\"canceled\",\"file\":\"d\"}]}");
+        Equal("1,3", String.Join(",", (List<int>)Call("RetryIndexes", result)));
+        // A job that stopped with an error: all of its files.
+        var stopped = Activator.CreateInstance(resultType, true);
+        Set(stopped, "Files", 3);
+        Set(stopped, "Error", "SolidWorks wasn't found.");
+        Equal("0,1,2", String.Join(",", (List<int>)Call("RetryIndexes", stopped)));
+        // Nothing failed: nothing to retry.
+        var fine = Activator.CreateInstance(resultType, true);
+        Set(fine, "Answer", "{\"type\":\"exported\",\"ok\":true,\"results\":[{\"status\":\"ok\",\"file\":\"a\"}]}");
+        Equal(0, ((List<int>)Call("RetryIndexes", fine)).Count);
+    }
+
+    static void RetryJobKeepsSettings()
+    {
+        var jobType = Nested("BackgroundJob");
+        var outputType = Nested("Output");
+        var job = Activator.CreateInstance(jobType, true);
+        var outputs = Array.CreateInstance(outputType, 3);
+        for (int i = 0; i < 3; i++)
+        {
+            var output = Activator.CreateInstance(outputType, true);
+            Set(output, "File", "file" + i + ".dxf");
+            outputs.SetValue(output, i);
+        }
+        Set(job, "Outputs", outputs);
+        Set(job, "Report", new[] { new[] { "row0" }, new[] { "row1" }, new[] { "row2" } });
+        Set(job, "Document", @"C:\Jobs\Frame.SLDASM");
+        Set(job, "Configuration", "Long");
+        Set(job, "Build", 3);
+        Set(job, "Title", "Frame.SLDASM");
+        Set(job, "RunAt", "2026-12-03T21:00:00");
+        var retry = Call("MakeRetryJob", job, new List<int> { 0, 2 }, new DateTime(2026, 12, 3, 22, 30, 0));
+        var files = ((Array)Get(retry, "Outputs")).Cast<object>().Select(output => (string)Get(output, "File")).ToList();
+        Equal("file0.dxf,file2.dxf", String.Join(",", files));
+        Equal("row0,row2", String.Join(",", ((string[][])Get(retry, "Report")).Select(row => row[0])));
+        Equal("now", Get(retry, "RunAt"));
+        Equal(@"C:\Jobs\Frame.SLDASM", Get(retry, "Document"));
+        Equal("Long", Get(retry, "Configuration"));
+        Equal(3, Get(retry, "Build"));
+        Equal("2026-12-03T22:30:00", Get(retry, "Queued"));
+    }
 }

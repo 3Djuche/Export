@@ -137,6 +137,23 @@ namespace AutoExport
 
         private static string StopFile(string id) { return Path.Combine(QueueFolder(), id + ".stop"); }
         private static string DoneFile(string id) { return Path.Combine(DoneFolder(), id + ".json"); }
+        // A finished job's own file, kept with its result so its failed files can be tried again.
+        private static string DoneJobFile(string id) { return Path.Combine(DoneFolder(), id + ".job.json"); }
+
+        // The finished jobs' results (not their kept job files), newest first.
+        private static IEnumerable<string> DoneResults()
+        {
+            if (!Directory.Exists(DoneFolder())) return new string[0];
+            return Directory.GetFiles(DoneFolder(), "*.json").Where(file => !file.EndsWith(".job.json", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(file => file, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static string NewJobId()
+        {
+            string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
+            while (File.Exists(JobFile(id)) || File.Exists(DoneFile(id))) { Thread.Sleep(2); id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture); }
+            return id;
+        }
         private static string JobFile(string id) { return Path.Combine(QueueFolder(), id + ".job.json"); }
 
         // Adds the window's export to the list: to run now, or at `time`. Changed documents are saved first (the
@@ -152,8 +169,7 @@ namespace AutoExport
                 job.Settings.OpenFolder = false;
             }
             Directory.CreateDirectory(QueueFolder());
-            string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
-            while (File.Exists(JobFile(id)) || File.Exists(DoneFile(id))) { Thread.Sleep(2); id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture); }
+            string id = NewJobId();
             File.WriteAllText(JobFile(id), Serializer().Serialize(job), new UTF8Encoding(false));
             return id;
         }
@@ -333,15 +349,16 @@ namespace AutoExport
                 catch (Exception) { jobs.Add(new { id, title = Path.GetFileName(file), document = "", files = 0, queued = "", runAt = "now", running = false }); }
             }
             var done = new List<object>();
-            if (Directory.Exists(DoneFolder()))
-                foreach (var file in Directory.GetFiles(DoneFolder(), "*.json").OrderByDescending(file => file, StringComparer.OrdinalIgnoreCase).Take(20))
+            foreach (var file in DoneResults().Take(20))
                     try
                     {
                         var result = serializer.Deserialize<JobResult>(File.ReadAllText(file));
-                        // The window doesn't need each file's answer here.
+                        // The window doesn't need each file's answer here; how many could be tried again, it does.
+                        int retry = File.Exists(DoneJobFile(result.Id)) ? RetryIndexes(result).Count : 0;
                         done.Add(new {
                             result.Id, result.Title, result.Document, result.Files, result.Queued, result.Started, result.Finished,
-                            result.Ok, result.Written, result.Skipped, result.Failed, result.Message, result.Folder, result.Error, result.Failures
+                            result.Ok, result.Written, result.Skipped, result.Failed, result.Message, result.Folder, result.Error, result.Failures,
+                            Retry = retry
                         });
                     }
                     catch (Exception) { }
@@ -362,6 +379,61 @@ namespace AutoExport
             if (File.Exists(JobFile(id))) File.Delete(JobFile(id));
             try { ScheduleExports(); } catch (Exception) { }
             return QueueList("Removed.");
+        }
+
+        // The files of a finished job to try again: those that failed, and those not reached (it was stopped). A job
+        // that stopped with an error has no answer: all of its files.
+        private static List<int> RetryIndexes(JobResult result)
+        {
+            var indexes = new List<int>();
+            if (result == null) return indexes;
+            if (String.IsNullOrEmpty(result.Answer))
+            {
+                if (!String.IsNullOrEmpty(result.Error)) indexes.AddRange(Enumerable.Range(0, result.Files));
+                return indexes;
+            }
+            var answer = Serializer().DeserializeObject(result.Answer) as Dictionary<string, object>;
+            object value;
+            var results = answer != null && answer.TryGetValue("results", out value) ? value as System.Collections.IEnumerable : null;
+            if (results == null) return indexes;
+            int index = 0;
+            foreach (var item in results)
+            {
+                var one = item as Dictionary<string, object>;
+                string status = one != null && one.TryGetValue("status", out value) ? value as string : null;
+                if (one == null || status == "failed" || status == "canceled") indexes.Add(index);
+                index++;
+            }
+            return indexes;
+        }
+
+        // Retry failed (Exports page): a job to run now of a finished job's failed files, with the same document,
+        // configuration and settings (and their report rows).
+        private object RetryFailed(string id)
+        {
+            if (String.IsNullOrEmpty(id) || !Regex.IsMatch(id, "^[0-9-]+$") || !File.Exists(DoneFile(id)) || !File.Exists(DoneJobFile(id)))
+                throw new InvalidOperationException("That export's files can't be tried again: its details are no longer kept.");
+            var serializer = Serializer();
+            var result = serializer.Deserialize<JobResult>(File.ReadAllText(DoneFile(id)));
+            var job = serializer.Deserialize<BackgroundJob>(File.ReadAllText(DoneJobFile(id)));
+            var indexes = RetryIndexes(result).Where(index => job.Outputs != null && index < job.Outputs.Length).ToList();
+            if (indexes.Count == 0) throw new InvalidOperationException("Nothing in that export failed.");
+            var retry = MakeRetryJob(job, indexes, DateTime.Now);
+            string newId = NewJobId();
+            File.WriteAllText(JobFile(newId), serializer.Serialize(retry), new UTF8Encoding(false));
+            StartBackground(false);
+            return QueueList("Trying " + Plural(indexes.Count, "file") + " from " + job.Title + " again, in the background.");
+        }
+
+        // The retry of `indexes` of a job: run now, those files and their report rows only.
+        private static BackgroundJob MakeRetryJob(BackgroundJob job, IList<int> indexes, DateTime now)
+        {
+            return new BackgroundJob {
+                SolidWorks = job.SolidWorks, Document = job.Document, Configuration = job.Configuration, Settings = job.Settings,
+                Outputs = indexes.Select(index => job.Outputs[index]).ToArray(), Build = job.Build,
+                Report = job.Report == null || job.Report.Length != job.Outputs.Length ? null : indexes.Select(index => job.Report[index]).ToArray(),
+                Title = job.Title, RunAt = "now", Queued = now.ToString("s", CultureInfo.InvariantCulture)
+            };
         }
 
         // Run now (Exports page): every waiting job, the later ones included, starts now in the background.
@@ -546,8 +618,15 @@ namespace AutoExport
             {
                 Directory.CreateDirectory(DoneFolder());
                 File.WriteAllText(DoneFile(id), serializer.Serialize(result), new UTF8Encoding(false));
-                foreach (var old in Directory.GetFiles(DoneFolder(), "*.json").OrderByDescending(name => name, StringComparer.OrdinalIgnoreCase).Skip(ResultsKept))
-                    try { File.Delete(old); } catch (Exception) { }
+                // The job's own file is kept with its result, for Retry failed.
+                try { File.Copy(file, DoneJobFile(id), true); } catch (Exception) { }
+                foreach (var old in DoneResults().Skip(ResultsKept))
+                    try
+                    {
+                        File.Delete(old);
+                        File.Delete(Path.ChangeExtension(old, null) + ".job.json");
+                    }
+                    catch (Exception) { }
             }
             catch (Exception error) { ExportLog.Note("The export's result couldn't be written: " + error.Message); }
             try { File.Delete(file); } catch (Exception error) { ExportLog.Note("The job " + file + " couldn't be removed: " + error.Message); }
