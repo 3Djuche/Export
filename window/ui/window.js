@@ -1127,10 +1127,10 @@ function update() {
 function updateControls() {
     const count = planned.outputs.length;
     const exportButton = $("#export");
-    exportButton.textContent = count ? "Export " + count + (count === 1 ? " file" : " files") : "Export";
+    const at = whenLabel();
+    exportButton.textContent = (count ? "Export " + count + (count === 1 ? " file" : " files") : "Export") + (at ? " at " + at.replace(/^Tomorrow /, "tomorrow ") : "");
     exportButton.disabled = busy || !scan.document || count === 0 || planned.errors.length > 0;
-    $("#export-background").disabled = exportButton.disabled;
-    $("#export-tonight").disabled = exportButton.disabled;
+    $("#export-when").disabled = busy;
     $("#open-overnight").disabled = busy;
     const status = $("#status");
     status.textContent = scan.document ? planned.errors.join(" ") : "";
@@ -1212,7 +1212,7 @@ async function run(Action, extra = {}, workingText = "Working in SolidWorks...")
     let message = null;
     // While SolidWorks exports, this window isn't kept above it: with it on top, SolidWorks' flat-pattern exports
     // failed and SolidWorks crashed over a long export. It goes back on top when the export is done.
-    const dropTop = Action === "export" && settings.KeepOnTop;
+    const dropTop = Action === "export" && settings.ExportInMySolidWorks && settings.KeepOnTop;
     if (dropTop) await invoke("set_on_top", {on: false}).catch(() => {});
     try {
         const reply = request(Action, extra);
@@ -1247,14 +1247,19 @@ $("#stop-waiting").addEventListener("click", () => {
 });
 
 function handlePush(message) {
+    if (message.type === "finished") { finishFollowed(message); return; }
     if (message.type === "progress") {
+        // A background export's progress is shown only for the export this window follows.
+        if (message.id !== undefined && message.id !== following?.id) return;
         const progress = $("#progress");
         progress.hidden = false;
-        progress.max = message.total;
-        progress.value = message.done;
+        if (message.total) {
+            progress.max = message.total;
+            progress.value = message.done;
+        } else progress.removeAttribute("value");
         // The background export also says what it's doing between files (starting SolidWorks, carrying on after a crash).
         setHostStatus(message.text ?? "Exported " + message.done + " of " + message.total + (message.file ? ": " + message.file.split("\\").pop() : ""));
-        restartStopTimer();
+        if (busy) restartStopTimer();
         return;
     }
     if (message.type !== "documents") return;
@@ -1436,59 +1441,130 @@ function reportRow(output) {
 function exportRequest(outputs) {
     return {
         Outputs: outputs.map(output => ({Row: output.rowKey, Kind: output.kind, Format: output.format, Item: output.item, File: output.file})),
-        BuildQuantity: buildQuantity, Report: settings.ExportReport ? outputs.map(reportRow) : null
+        BuildQuantity: buildQuantity, Report: settings.ExportReport ? outputs.map(reportRow) : null, When: exportWhen()
     };
 }
 
+// When to export (beside Export): Now, then each whole hour from the next one, for a day. The values are local times
+// ("2026-12-03T17:00:00"); the list is brought up to date whenever it's used.
+const pad = number => String(number).padStart(2, "0");
+const localTime = date => date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + "T" +
+    pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":00";
+
+function whenChoices(now = new Date()) {
+    const choices = [{value: "now", label: "Now"}];
+    const hour = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    for (let i = 0; i < 24; i++) {
+        const time = new Date(hour.getFullYear(), hour.getMonth(), hour.getDate(), hour.getHours() + i);
+        const clock = time.toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit"});
+        const day = time.getDate() !== now.getDate() ? "Tomorrow " : "";
+        choices.push({value: localTime(time), label: day + clock});
+    }
+    return choices;
+}
+
+function renderWhen() {
+    const select = $("#export-when");
+    const chosen = select.value;
+    const choices = whenChoices();
+    select.replaceChildren(...choices.map(choice => {
+        const option = document.createElement("option");
+        option.value = choice.value;
+        option.textContent = choice.label;
+        return option;
+    }));
+    select.value = choices.some(choice => choice.value === chosen) ? chosen : "now";
+}
+
+// "now", or the chosen time (a time already here is now).
+function exportWhen() {
+    const value = $("#export-when").value;
+    if (!value || value === "now") return "now";
+    return new Date(value) > new Date() ? value : "now";
+}
+
+function whenLabel() {
+    const select = $("#export-when");
+    return select.value === "now" ? "" : select.selectedOptions[0]?.textContent ?? "";
+}
+
 // `background`: in a SolidWorks of its own (the add-in's background export program), so the user's SolidWorks stays free.
-async function exportFiles(background = false) {
+// The export this window started in the background, followed until it's done: its id and the files it writes.
+let following = null;
+
+function showExportProgress(on) {
+    $("#progress").hidden = !on;
+    $("#stop-export").hidden = !on;
+    $("#stop-export").disabled = false;
+}
+
+// An export's answer: each file's result (matched by file), the summary, and where the files went.
+function applyExported(message, Outputs) {
+    results = new Map();
+    (message.results ?? []).forEach((result, index) => { if (Outputs[index]) results.set(Outputs[index].File.toLowerCase(), result); });
+    lastFolder = message.folder || lastFolder;
+    setHostStatus([message.message, message.warning].filter(Boolean).join(" "), !message.ok || Boolean(message.warning));
+}
+
+// Export: in a SolidWorks of its own in the background (changed documents saved first), followed here until it's
+// done; or, with Settings > Where exports run, in the user's SolidWorks, which is busy until it's done.
+async function exportFiles() {
     if (busy) return;
     planned = plan();
     if (planned.errors.length || !planned.outputs.length) { update(); return; }
     const outputs = planned.outputs;
     const request = exportRequest(outputs);
     const Outputs = request.Outputs;
+    const count = outputs.length + (outputs.length === 1 ? " file" : " files");
+    const later = request.When !== "now";
+    const inMine = Boolean(settings.ExportInMySolidWorks) && !later;
     const progress = $("#progress");
     progress.max = outputs.length;
     progress.value = 0;
-    progress.hidden = false;
-    $("#stop-export").hidden = false;
-    $("#stop-export").disabled = false;
+    if (inMine) showExportProgress(true);
+    let message = null;
     try {
-        const count = outputs.length + (outputs.length === 1 ? " file" : " files");
-        const message = await run(background ? "exportBackground" : "export", request, background
-            ? "Exporting " + count + " in a background SolidWorks... You can keep working in SolidWorks."
-            : "Exporting " + count + "... SolidWorks is busy until it finishes.");
+        message = await run("export", request, inMine
+            ? "Exporting " + count + "... SolidWorks is busy until it finishes."
+            : later ? "Saving what's changed and setting " + count + " to export at " + whenLabel() + "..."
+            : "Saving what's changed and starting the export of " + count + " in the background...");
         if (message?.type === "exported") {
-            results = new Map();
-            message.results.forEach((result, index) => { if (Outputs[index]) results.set(Outputs[index].File.toLowerCase(), result); });
-            lastFolder = message.folder || lastFolder;
+            applyExported(message, Outputs);
             savedSettings = JSON.stringify(settings);
-            setHostStatus([message.message, message.warning].filter(Boolean).join(" "), !message.ok || Boolean(message.warning));
+        } else if (message?.type === "queued" && message.later) {
+            // Set for later: on the Exports page until then; the choice goes back to Now.
+            savedSettings = JSON.stringify(settings);
+            $("#export-when").value = "now";
+            setHostStatus([message.message, message.warning].filter(Boolean).join(" "), Boolean(message.warning));
+        } else if (message?.type === "queued") {
+            savedSettings = JSON.stringify(settings);
+            following = {id: message.id, Outputs};
+            showExportProgress(true);
+            setHostStatus(message.message);
         }
     } finally {
-        progress.hidden = true;
-        $("#stop-export").hidden = true;
+        if (inMine) showExportProgress(Boolean(following));
         update();
     }
 }
 
-// Tonight: the same export, added to the overnight exports (run in the background at the time set under Overnight).
-async function queueTonight() {
-    if (busy) return;
-    planned = plan();
-    if (planned.errors.length || !planned.outputs.length) { update(); return; }
-    const count = planned.outputs.length + (planned.outputs.length === 1 ? " file" : " files");
-    const message = await run("queueExport", exportRequest(planned.outputs), "Adding " + count + " to the overnight exports...");
-    if (message?.type === "queued") {
-        savedSettings = JSON.stringify(settings);
-        setHostStatus([message.message, message.warning].filter(Boolean).join(" "), Boolean(message.warning));
-    }
+// The followed export is done (pushed by the add-in): its answer, as an export's.
+function finishFollowed(message) {
+    if (!following || message.id !== following.id) return;
+    const Outputs = following.Outputs;
+    following = null;
+    showExportProgress(false);
+    const answer = message.answer ?? {};
+    if (answer.type === "exported") applyExported(answer, Outputs);
+    else setHostStatus(answer.message || "The export stopped.", true);
+    update();
 }
 
-$("#export").addEventListener("click", () => exportFiles(false));
-$("#export-tonight").addEventListener("click", queueTonight);
-$("#export-background").addEventListener("click", () => exportFiles(true));
+$("#export").addEventListener("click", () => exportFiles());
+// The hours move on: the list is brought up to date when it's opened, and the button says the time chosen.
+for (const event of ["focus", "pointerdown", "keydown"]) $("#export-when").addEventListener(event, () => { if (!busy) renderWhen(); });
+$("#export-when").addEventListener("change", update);
+renderWhen();
 $("#stop-export").addEventListener("click", () => {
     $("#stop-export").disabled = true;
     setHostStatus("Stopping after the file being written...");
@@ -1605,6 +1681,7 @@ function syncControls() {
     $("#uncheck-toolbox").checked = Boolean(settings.UncheckToolbox);
     $("#uncheck-excluded").checked = Boolean(settings.UncheckExcluded);
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
+    $("#export-in-my-solidworks").checked = Boolean(settings.ExportInMySolidWorks);
     $("#label-combined").checked = Boolean(settings.LabelCombined);
     $("#plate-flats").checked = Boolean(settings.PlateFlats);
     renderLibraryFolders();
@@ -1649,7 +1726,7 @@ function batchQueue() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Overnight page: the exports waiting for tonight, the start time, and how the last ones went (Overnight.cs).
+// Exports page: the exports running and waiting (now and later), and how the last ones went (Overnight.cs).
 
 let overnight = null;
 let overnightTimer = 0;
@@ -1681,11 +1758,10 @@ function overnightDetail(text, className = "detail") {
 }
 
 function renderOvernight() {
-    const data = overnight ?? {jobs: [], done: [], time: "22:00", scheduled: false, running: null};
-    const time = $("#overnight-time");
-    $("#overnight-set-time").disabled = busy || !time.value || (time.value === data.time && data.scheduled);
-    $("#overnight-scheduled").textContent = data.scheduled ? "Scheduled in Windows." :
-        data.jobs.length ? "Not scheduled in Windows yet: click Set time." : "";
+    const data = overnight ?? {jobs: [], done: [], scheduled: false, running: null};
+    const unscheduled = !data.scheduled && data.jobs.some(job => job.runAt !== "now" && !job.running && new Date(job.runAt) > new Date());
+    $("#overnight-scheduled").hidden = !unscheduled;
+    $("#overnight-scheduled").textContent = unscheduled ? "Windows hasn't scheduled the later exports, so they won't start on their own: choose Run now, or export them again." : "";
     $("#overnight-jobs").replaceChildren(...data.jobs.map(job => {
         const details = [];
         if (job.running && data.running) {
@@ -1693,13 +1769,15 @@ function renderOvernight() {
             const progress = running.Total ? running.Done + " of " + running.Total + " files" : "";
             details.push(overnightDetail("Exporting now" + (progress ? ", " + progress : "") + (running.Text ? ": " + running.Text : ""), "detail now"));
         } else {
-            details.push(overnightDetail(job.files + (job.files === 1 ? " file" : " files") + (job.queued ? ", added " + overnightWhen(job.queued) : "")));
+            details.push(overnightDetail((job.runAt === "now" ? "Next. " : "At " + overnightWhen(job.runAt) + ". ") + job.files + (job.files === 1 ? " file" : " files") +
+                (job.queued ? ", added " + overnightWhen(job.queued) : "")));
         }
         const remove = document.createElement("button");
         remove.type = "button";
-        remove.textContent = "Remove";
+        remove.textContent = job.running ? "Stop" : "Remove";
+        remove.title = job.running ? "Stop after the file being written" : "Take this export off the list";
         remove.dataset.remove = job.id;
-        remove.disabled = busy || job.running;
+        remove.disabled = busy;
         return overnightItem(job.title, details, remove);
     }));
     $("#overnight-jobs-none").hidden = data.jobs.length > 0;
@@ -1733,7 +1811,7 @@ function renderOvernight() {
         return overnightItem(result.Title || "Export", details, open);
     }));
     $("#overnight-done-none").hidden = data.done.length > 0;
-    $("#overnight-run-now").disabled = busy || !data.jobs.length || Boolean(data.running);
+    $("#overnight-run-now").disabled = busy || !data.jobs.some(job => !job.running);
     $("#overnight-refresh").disabled = busy;
 }
 
@@ -1741,8 +1819,6 @@ async function overnightAction(Action, extra = {}) {
     clearTimeout(overnightTimer);
     const message = await run(Action, extra, "");
     if (message?.type === "queue") {
-        // The saved time, unless a new one is being chosen (a refresh while the page polls).
-        if (!overnight || $("#overnight-time").value === overnight.time || Action === "queueSchedule") $("#overnight-time").value = message.time;
         overnight = message;
         $("#overnight-status").textContent = message.message ?? "";
     } else if (message?.type === "error") {
@@ -1750,12 +1826,12 @@ async function overnightAction(Action, extra = {}) {
     }
     renderOvernight();
     // While the overnight exports run (or are starting), the page keeps up with them.
-    if (!$("#overnight-panel").hidden && (overnight?.running || Action === "queueRunNow"))
+    if (!$("#overnight-panel").hidden && (overnight?.running || overnight?.jobs?.some(job => job.runAt === "now") || Action === "queueRunNow"))
         overnightTimer = setTimeout(function poll() {
             if ($("#overnight-panel").hidden) return;
             if (busy) { overnightTimer = setTimeout(poll, 2000); return; }
             overnightAction("queueList");
-        }, Action === "queueRunNow" ? 5000 : 10000);
+        }, 3000);
     return message;
 }
 
@@ -1775,8 +1851,6 @@ $("#close-overnight").addEventListener("click", () => {
     $("#open-overnight").focus();
     update();
 });
-$("#overnight-time").addEventListener("input", renderOvernight);
-$("#overnight-set-time").addEventListener("click", () => overnightAction("queueSchedule", {Time: $("#overnight-time").value}));
 $("#overnight-run-now").addEventListener("click", () => overnightAction("queueRunNow"));
 $("#overnight-refresh").addEventListener("click", () => overnightAction("queueList"));
 $("#overnight-jobs").addEventListener("click", event => {
@@ -1875,7 +1949,7 @@ async function runBatch() {
     });
     $("#batch-progress").replaceChildren(...lines);
     renderBatch();
-    let exported = 0, failed = 0;
+    let exported = 0, failed = 0, queuedCount = 0;
     const note = (index, text, status) => { lines[index].textContent = queue[index].title + ": " + text; lines[index].className = status ?? ""; };
     for (let index = 0; index < queue.length; index++) {
         if (batchStopping) { note(index, "not exported (stopped)", "skipped"); continue; }
@@ -1901,6 +1975,10 @@ async function runBatch() {
                 note(index, [result.message, result.warning].filter(Boolean).join(" "), result.ok ? "ok" : "failed");
                 if (result.ok) exported++; else failed++;
                 lastFolder = result.folder || lastFolder;
+            } else if (result?.type === "queued") {
+                // In the background: it's in the list, exported in turn (Exports shows how it goes).
+                note(index, "added to the exports (" + planned.outputs.length + (planned.outputs.length === 1 ? " file" : " files") + ")", "ok");
+                queuedCount++;
             } else {
                 note(index, result?.message ?? "not exported", "failed");
                 failed++;
@@ -1909,7 +1987,10 @@ async function runBatch() {
         if (item.path) await run("closeFile", {DocumentKey: scanned.document}, "");
     }
     batchRunning = false;
-    $("#batch-status").textContent = "Batch done: " + exported + " of " + queue.length + (queue.length === 1 ? " document" : " documents") + " exported" +
+    const documentsText = queue.length === 1 ? " document" : " documents";
+    $("#batch-status").textContent = (queuedCount
+        ? "Batch done: " + queuedCount + " of " + queue.length + documentsText + " added to the exports, which run one after another in the background (Exports shows how they go)"
+        : "Batch done: " + exported + " of " + queue.length + documentsText + " exported") +
         (failed ? ", " + failed + " with problems" : "") + ".";
     // Back to the window's own document (the add-in says so if it was closed meanwhile).
     if (original) await selectDocument(original);
@@ -1993,6 +2074,7 @@ for (const [selector, key, flag] of [["#uncheck-toolbox", "UncheckToolbox", "too
     });
 }
 $("#open-folder-after").addEventListener("change", () => { settings.OpenFolder = $("#open-folder-after").checked; update(); });
+$("#export-in-my-solidworks").addEventListener("change", () => { settings.ExportInMySolidWorks = $("#export-in-my-solidworks").checked; update(); });
 $("#label-combined").addEventListener("change", () => { settings.LabelCombined = $("#label-combined").checked; update(); });
 $("#export-report").addEventListener("change", () => { settings.ExportReport = $("#export-report").checked; update(); });
 $("#export-zip").addEventListener("change", () => { settings.ExportZip = $("#export-zip").checked; update(); });

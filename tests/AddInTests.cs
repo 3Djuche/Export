@@ -46,8 +46,8 @@ static class AddInTests
         Test("DXF: one export is enough for a turned file when only one placement fits", FinishesSingleTurned);
         Test("DXF: one export isn't trusted when the bend lines could be outline edges; it asks for two", SingleFallsBack);
         Test("export times read as seconds or minutes", Durations);
-        Test("overnight start times are checked, written as HH:mm and said as people say them", OvernightTimes);
-        Test("the overnight scheduled task runs the background program daily as the user, waking the computer", OvernightTask);
+        Test("an export's chosen time is read, a time already here is now, and times are said as people say them", ExportTimes);
+        Test("the scheduled task starts the background program at each waiting export's time, as the user, waking the computer", ScheduledTask);
         Test("an overnight job's result counts its files and keeps why any failed", OvernightAnswers);
         Test("the overnight program's progress is read line by line, however it's written", LineStreams);
         Test("in the background SolidWorks, a fault inside SolidWorks stops the export for a fresh one", SolidWorksFaults);
@@ -344,10 +344,10 @@ static class AddInTests
 
     static void SavingActions()
     {
-        foreach (var action in new[] { "save", "export", "exportBackground", "queueExport", "presets" })
+        foreach (var action in new[] { "save", "export", "presets" })
             True((bool)Call("SavesSettings", action), action + " saves");
         foreach (var action in new[] { "refresh", "selectDocument", "preview", "browse", "openFolder", "presetExport", "presetImport",
-            "queueList", "queueRemove", "queueSchedule", "queueRunNow" })
+            "queueList", "queueRemove", "queueRunNow", "exportBackground", "queueExport", "queueSchedule" })
             True(!(bool)Call("SavesSettings", action), action + " doesn't save");
     }
 
@@ -600,36 +600,47 @@ static class AddInTests
         Equal("3 min 12 s", Call("Duration", 192.0));
     }
 
-    static void OvernightTimes()
+    static void ExportTimes()
     {
-        True((bool)Call("ValidTime", "22:00"), "22:00");
-        True((bool)Call("ValidTime", "7:05"), "7:05");
-        True(!(bool)Call("ValidTime", "24:00"), "24:00");
-        True(!(bool)Call("ValidTime", "10 PM"), "10 PM");
-        True(!(bool)Call("ValidTime", new object[] { null }), "nothing");
-        Equal("07:05", Call("NormalTime", "7:05"));
-        Equal("10:00 PM", Call("SpokenTime", "22:00"));
-        Equal("7:05 AM", Call("SpokenTime", "07:05"));
+        var now = new DateTime(2026, 12, 3, 16, 15, 0);
+        Equal(null, Call("ChosenTime", "now", now));
+        Equal(null, Call("ChosenTime", "", now));
+        Equal(null, Call("ChosenTime", "2026-12-03T16:00:00", now));   // already here: now
+        Equal(new DateTime(2026, 12, 3, 17, 0, 0), Call("ChosenTime", "2026-12-03T17:00:00", now));
+        Equal(new DateTime(2026, 12, 4, 1, 0, 0), Call("ChosenTime", "2026-12-04T01:00:00", now));
+        Throws(() => Call("ChosenTime", "2026-12-20T17:00:00", now), "past a week");
+        Throws(() => Call("ChosenTime", "five o'clock", now), "not a time");
+
+        Equal(null, Call("RunTime", "now"));
+        Equal(null, Call("RunTime", new object[] { null }));
+        Equal(new DateTime(2026, 12, 3, 17, 0, 0), Call("RunTime", "2026-12-03T17:00:00"));
+        Equal(DateTime.Today.AddHours(22), Call("RunTime", "tonight"));   // an earlier version's Tonight
+
+        Equal("5:00 PM", Call("SpokenWhen", new DateTime(2026, 12, 3, 17, 0, 0), now));
+        Equal("tomorrow 1:00 AM", Call("SpokenWhen", new DateTime(2026, 12, 4, 1, 0, 0), now));
+        Equal("Sat 9:00 AM", Call("SpokenWhen", new DateTime(2026, 12, 5, 9, 0, 0), now));
     }
 
-    static void OvernightTask()
+    static void ScheduledTask()
     {
         string worker = @"C:\Program Files\Auto Export\AutoExport.Worker.exe";
-        var xml = (string)Call("TaskXml", worker, new DateTime(2026, 12, 2, 22, 0, 0), @"PC\Jo & <Co>");
+        var times = new List<DateTime> { new DateTime(2026, 12, 3, 17, 0, 0), new DateTime(2026, 12, 4, 1, 0, 0) };
+        var xml = (string)Call("TaskXml", worker, times, @"PC\Jo & <Co>");
         var document = System.Xml.Linq.XDocument.Parse(xml);
         System.Xml.Linq.XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
         Func<string, string> value = name => document.Descendants(ns + name).Single().Value;
-        Equal("2026-12-02T22:00:00", value("StartBoundary"));
-        Equal("1", value("DaysInterval"));
+        var starts = document.Descendants(ns + "TimeTrigger").Select(trigger => trigger.Element(ns + "StartBoundary").Value).ToList();
+        Equal(2, starts.Count);
+        Equal("2026-12-03T17:00:00", starts[0]);
+        Equal("2026-12-04T01:00:00", starts[1]);
         Equal(@"PC\Jo & <Co>", value("UserId"));
         Equal("InteractiveToken", value("LogonType"));
         Equal("true", value("WakeToRun"));
-        Equal("false", value("StartWhenAvailable"));
+        Equal("true", value("StartWhenAvailable"));   // a time missed while the computer was off runs when it's back
         Equal("false", value("DisallowStartIfOnBatteries"));
-        Equal("IgnoreNew", value("MultipleInstancesPolicy"));
         Equal(worker, value("Command"));
-        Equal("--overnight", value("Arguments"));
-        Equal(Path.GetDirectoryName(worker), value("WorkingDirectory"));   // C:\Program Files\Auto Export on Windows
+        Equal("--due", value("Arguments"));
+        Equal(Path.GetDirectoryName(worker), value("WorkingDirectory"));
     }
 
     static void OvernightAnswers()

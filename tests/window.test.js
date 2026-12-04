@@ -142,9 +142,9 @@ test("the folder must be known: unsaved documents and relative folders are caugh
     assert.deepEqual(app.$$("#file-list li").map(li => li.textContent), ["D:\\Shop\\Job 12\\Laser\\STEP\\Part1.step"]);
 });
 
-test("export sends every file, shows progress and results, and Stop asks the add-in to stop", async () => {
+test("export in my SolidWorks sends every file, shows progress and results, and Stop asks the add-in to stop", async () => {
     let exportRequest;
-    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+    const app = await openWindow({scan: scanOf(assembly()), settings: {ExportInMySolidWorks: true}, respond: message => {
         if (message.Action !== "export") return null;
         exportRequest = message;
         return null;
@@ -933,6 +933,27 @@ test("a flat-pattern drawing: one per flat pattern, or a part's all on one sheet
         ["flat", "Top", "C:\\Jobs\\Exports\\Flat pattern drawings\\Enclosure_Top.slddrw"]]);
 });
 
+test("a batch in the background adds each document to the exports", async () => {
+    const bracket = scanOf([row("Bracket", {top: true})]);
+    const app = await openWindow({scan: bracket, respond: message => {
+        if (message.Action === "selectDocument") return bracket;
+        if (message.Action === "export") return {type: "queued", id: "1", message: "Exporting 1 file in the background."};
+        return null;
+    }});
+    app.push({type: "documents", push: true, documents: [{key: "C:\\Jobs\\Bracket.SLDPRT", title: "Bracket.SLDPRT", kind: "part"}], document: "C:\\Jobs\\Bracket.SLDPRT"});
+    await app.tick();
+    app.$("#open-batch").click();
+    const box = app.$$("#batch-open input")[0];
+    box.checked = true;
+    app.fire(box, "change");
+    app.$("#batch-start").click();
+    for (let i = 0; i < 20; i++) await app.tick();
+    assert.match(app.$("#batch-progress").textContent, /Bracket\.SLDPRT: added to the exports \(1 file\)/);
+    assert.match(app.$("#batch-status").textContent, /1 of 1 document added to the exports/);
+    // Nothing of the batch's is followed in the main window.
+    assert.equal(app.$("#stop-export").hidden, true);
+});
+
 test("a batch scans and exports each document with the Settings defaults, and closes the files it opened", async () => {
     const plate = scanOf([row("Plate", {top: true})]);
     const cover = scanOf([row("Cover", {top: true, flats: [flat("", "0.06")], sheetBodies: 1})]);
@@ -1045,13 +1066,22 @@ test("Give plates a flat pattern is a setting that scans again", async () => {
     assert.equal(refresh.Settings.PlateFlats, true);
 });
 
-test("the window isn't kept on top while SolidWorks exports, and goes back on top after", async () => {
-    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "export" ? {type: "done", message: "Done."} : null});
+test("the window isn't kept on top while my SolidWorks exports, and goes back on top after; a background export leaves it", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), settings: {ExportInMySolidWorks: true},
+        respond: message => message.Action === "export" ? {type: "done", message: "Done."} : null});
     const before = app.onTop.length;
     app.$("#export").click();
     await app.tick();
     await app.tick();
     assert.deepEqual(app.onTop.slice(before), [false, true]);
+
+    const background = await openWindow({scan: scanOf(assembly()),
+        respond: message => message.Action === "export" ? {type: "queued", id: "1", message: "Exporting in the background."} : null});
+    const was = background.onTop.length;
+    background.$("#export").click();
+    await background.tick();
+    await background.tick();
+    assert.deepEqual(background.onTop.slice(was), []);
 });
 
 test("plates are under a Plates filter of their own, not Sheet metal, which shows only when there are some", async () => {
@@ -1091,57 +1121,124 @@ test("library folders are a setting: adding or removing one scans again, and pur
     assert.equal(app.$$("#library-folders li").length, 0);
 });
 
-test("In background sends the same export to the background program, shows what it's doing, and keeps the window on top", async () => {
-    let backgroundRequest;
+test("Export runs in the background: the window follows it, shows its progress, stops it, and shows its results", async () => {
+    let exportRequest;
     const app = await openWindow({scan: scanOf(assembly()), respond: message => {
-        if (message.Action === "exportBackground") backgroundRequest = message;
-        return null;
+        if (message.Action !== "export") return null;
+        exportRequest = message;
+        return {type: "queued", id: "20261203-090000-000", message: "Saved Frame.SLDASM. Exporting 5 files in the background. You can keep working in SolidWorks."};
     }});
-    assert.equal(app.$("#export-background").disabled, false);
-    const before = app.onTop.length;
-    app.$("#export-background").click();
+    assert.equal(app.$("#export-background"), null);
+    app.$("#export").click();
     await app.tick();
-    assert.equal(backgroundRequest.Outputs.length, app.last("exportBackground").Outputs.length);
-    assert.ok(backgroundRequest.Outputs.length > 0);
-    assert.match(app.$("#host-status").textContent, /background SolidWorks/);
-    assert.equal(app.$("#export-background").disabled, true);
+    assert.ok(exportRequest.Outputs.length > 0);
+    assert.match(app.$("#host-status").textContent, /Saved Frame\.SLDASM\. Exporting 5 files in the background/);
+    // The window is free while it runs; its progress and Stop show.
+    assert.equal(app.$("#export").disabled, false);
     assert.equal(app.$("#stop-export").hidden, false);
-    assert.deepEqual(app.onTop.slice(before), []);
-    app.push({type: "progress", push: true, done: 0, total: 5, text: "Starting SolidWorks in the background..."});
+    assert.equal(app.$("#progress").hidden, false);
+
+    app.push({type: "progress", push: true, id: "20261203-090000-000", done: 0, total: 0, text: "Starting SolidWorks in the background..."});
     await app.tick();
     assert.equal(app.$("#host-status").textContent, "Starting SolidWorks in the background...");
-    const results = backgroundRequest.Outputs.map(output => ({status: "ok", file: output.File, message: ""}));
-    app.push({type: "exported", requestId: backgroundRequest.RequestId, ok: true, message: "5 files exported in 3 min 2 s.", folder: "C:\\Jobs\\Exports", results});
+    // Another export's progress isn't this window's.
+    app.push({type: "progress", push: true, id: "someone-else", done: 1, total: 2, text: "Other"});
     await app.tick();
-    assert.equal(app.$("#host-status").textContent, "5 files exported in 3 min 2 s.");
-    assert.equal(app.$("#export-background").disabled, false);
+    assert.equal(app.$("#host-status").textContent, "Starting SolidWorks in the background...");
+    app.push({type: "progress", push: true, id: "20261203-090000-000", done: 2, total: exportRequest.Outputs.length, text: "Exported 2 of 9: Frame.step"});
+    await app.tick();
+    assert.equal(app.$("#progress").value, 2);
+
+    app.$("#stop-export").click();
+    await app.tick();
+    assert.deepEqual(app.sent.at(-1), {Action: "cancelExport"});
+
+    const results = exportRequest.Outputs.map(output => ({status: "ok", file: output.File, message: ""}));
+    app.push({type: "finished", push: true, id: "someone-else", answer: {type: "exported", ok: true, message: "Not this one.", results: []}});
+    await app.tick();
+    assert.equal(app.$("#stop-export").hidden, false);
+    app.push({type: "finished", push: true, id: "20261203-090000-000",
+        answer: {type: "exported", ok: true, message: "9 files exported in 3 min 2 s.", folder: "C:\\Jobs\\Exports", results}});
+    await app.tick();
+    assert.equal(app.$("#host-status").textContent, "9 files exported in 3 min 2 s.");
+    assert.equal(app.$("#stop-export").hidden, true);
+    assert.equal(app.$("#progress").hidden, true);
+    assert.match(app.row("Bracket").cells[7].textContent, /exported/);
 });
 
-test("Tonight adds the export to the overnight exports and says when they start", async () => {
-    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "queueExport"
-        ? {type: "queued", message: message.Outputs.length + " files from Frame.SLDASM added to the overnight exports. They start at 10:00 PM."} : null});
-    assert.equal(app.$("#export-tonight").disabled, false);
-    app.$("#export-tonight").click();
+test("a background export that stopped with an error says why", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "export" ? {type: "queued", id: "7", message: "Exporting."} : null});
+    app.$("#export").click();
     await app.tick();
-    const queued = app.last("queueExport");
-    assert.ok(queued.Outputs.length > 0);
-    assert.equal(queued.Outputs.length, app.$("#export").textContent.match(/\d+/) ? Number(app.$("#export").textContent.match(/\d+/)[0]) : 0);
-    assert.match(app.$("#host-status").textContent, /overnight exports\. They start at 10:00 PM/);
-    assert.equal(app.$("#export-tonight").disabled, false);
+    app.push({type: "finished", push: true, id: "7", answer: {type: "error", message: "The export stopped: SolidWorks wasn't found."}});
+    await app.tick();
+    assert.equal(app.$("#host-status").textContent, "The export stopped: SolidWorks wasn't found.");
+    assert.equal(app.$("#host-status").classList.contains("error"), true);
+    assert.equal(app.$("#stop-export").hidden, true);
 });
 
-test("The Overnight page lists waiting and finished exports, sets the time, removes jobs and runs them now", async () => {
+test("Settings > Where exports run is saved with the settings", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "export" ? {type: "exported", ok: true, message: "Done.", results: []} : null});
+    assert.equal(app.$("#export-in-my-solidworks").checked, false);
+    app.$("#export-in-my-solidworks").click();
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(app.last("export").Settings.ExportInMySolidWorks, true);
+});
+
+test("the time beside Export offers Now and each coming hour for a day, and a later export is set for that time", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "export"
+        ? {type: "queued", id: "9", later: true, message: message.Outputs.length + " files from Frame.SLDASM will export at 5:00 PM, in the background."} : null});
+    const select = app.$("#export-when");
+    const options = [...select.options];
+    assert.equal(options.length, 25);
+    assert.equal(options[0].value, "now");
+    assert.equal(options[0].textContent, "Now");
+    assert.equal(select.value, "now");
+    const now = new Date();
+    const first = new Date(options[1].value);
+    assert.equal(first.getMinutes(), 0);
+    assert.ok(first > now && first - now <= 3600000, "the next whole hour");
+    for (let i = 2; i < options.length; i++) {
+        const time = new Date(options[i].value);
+        assert.equal(time - new Date(options[i - 1].value), 3600000, "an hour apart");
+        assert.equal(options[i].textContent.startsWith("Tomorrow "), time.getDate() !== now.getDate());
+    }
+    assert.match(app.$("#export").textContent, /^Export \d+ files$/);
+
+    select.value = options[3].value;
+    app.fire(select, "change");
+    const label = options[3].textContent.replace(/^Tomorrow /, "tomorrow ");
+    assert.equal(app.$("#export").textContent.endsWith(" at " + label), true);
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(app.last("export").When, options[3].value);
+    assert.match(app.$("#host-status").textContent, /will export at 5:00 PM/);
+    // Not followed (it's for later), and the choice is back to Now.
+    assert.equal(app.$("#stop-export").hidden, true);
+    assert.equal(select.value, "now");
+    assert.match(app.$("#export").textContent, /^Export \d+ files$/);
+
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(app.last("export").When, "now");
+});
+
+test("The Exports page lists running, waiting and finished exports, removes and stops jobs and runs them now", async () => {
+    const later = new Date(Date.now() + 3 * 3600000);
+    later.setMinutes(0, 0, 0);
+    const pad = number => String(number).padStart(2, "0");
+    const laterText = later.getFullYear() + "-" + pad(later.getMonth() + 1) + "-" + pad(later.getDate()) + "T" + pad(later.getHours()) + ":00:00";
     let state = {
-        type: "queue", time: "22:00", scheduled: true, running: null,
-        jobs: [{id: "20261202-100000-000", title: "Frame.SLDASM", document: "C:\\Jobs\\Frame.SLDASM", files: 29, queued: "2026-12-02T10:00:00", running: false},
-               {id: "20261202-110000-000", title: "Cart.SLDASM", document: "C:\\Jobs\\Cart.SLDASM", files: 4, queued: "2026-12-02T11:00:00", running: false}],
+        type: "queue", scheduled: false, running: null,
+        jobs: [{id: "20261202-100000-000", title: "Frame.SLDASM", document: "C:\\Jobs\\Frame.SLDASM", files: 29, queued: "2026-12-02T10:00:00", runAt: laterText, running: false},
+               {id: "20261202-110000-000", title: "Cart.SLDASM", document: "C:\\Jobs\\Cart.SLDASM", files: 4, queued: "2026-12-02T11:00:00", runAt: "now", running: false}],
         done: [{Id: "20261201-090000-000", Title: "Stand.SLDASM", Finished: "2026-12-01T23:12:00", Ok: false, Written: 9, Failed: 1,
                 Message: "9 files exported in 6 min 2 s, 1 failed.", Folder: "C:\\Jobs\\Exports", Error: null,
                 Failures: [{File: "C:\\Jobs\\Exports\\DXF\\Leg.dxf", Message: "SolidWorks closed twice while writing this file, so it was left."}]}]
     };
     const app = await openWindow({scan: scanOf(assembly()), respond: message => {
         if (message.Action === "queueList") return state;
-        if (message.Action === "queueSchedule") { state = {...state, time: message.Time, message: "Overnight exports start at 11:30 PM each night."}; return state; }
         if (message.Action === "queueRemove") { state = {...state, jobs: state.jobs.filter(job => job.id !== message.Id), message: "Removed."}; return state; }
         if (message.Action === "queueRunNow") {
             state = {...state, message: "Started.", running: {Id: state.jobs[0].id, Title: "Frame.SLDASM", Done: 3, Total: 29, Text: "Starting SolidWorks in the background..."},
@@ -1155,26 +1252,19 @@ test("The Overnight page lists waiting and finished exports, sets the time, remo
     await app.tick();
     assert.equal(app.$("#main-page").hidden, true);
     assert.equal(app.$("#overnight-panel").hidden, false);
-    assert.equal(app.$("#overnight-time").value, "22:00");
-    assert.match(app.$("#overnight-scheduled").textContent, /Scheduled in Windows/);
+    // A later export Windows hasn't scheduled is pointed out.
+    assert.equal(app.$("#overnight-scheduled").hidden, false);
+    assert.match(app.$("#overnight-scheduled").textContent, /won't start on their own/);
     const jobs = app.$$("#overnight-jobs li");
     assert.equal(jobs.length, 2);
     assert.match(jobs[0].textContent, /Frame\.SLDASM/);
-    assert.match(jobs[0].textContent, /29 files, added/);
+    assert.match(jobs[0].textContent, /At .+\. 29 files, added/);
+    assert.match(jobs[1].textContent, /Next\. 4 files, added/);
     assert.equal(app.$("#overnight-jobs-none").hidden, true);
     const done = app.$$("#overnight-done > li");
     assert.equal(done.length, 1);
     assert.match(done[0].textContent, /9 files exported/);
     assert.match(done[0].textContent, /Leg\.dxf: SolidWorks closed twice/);
-    assert.equal(app.$("#overnight-set-time").disabled, true);
-
-    app.$("#overnight-time").value = "23:30";
-    app.fire(app.$("#overnight-time"), "input");
-    assert.equal(app.$("#overnight-set-time").disabled, false);
-    app.$("#overnight-set-time").click();
-    await app.tick();
-    assert.equal(app.last("queueSchedule").Time, "23:30");
-    assert.match(app.$("#overnight-status").textContent, /11:30 PM/);
 
     app.$$("#overnight-jobs button[data-remove]")[1].click();
     await app.tick();
@@ -1185,7 +1275,8 @@ test("The Overnight page lists waiting and finished exports, sets the time, remo
     await app.tick();
     assert.ok(app.last("queueRunNow"));
     assert.match(app.$("#overnight-jobs li").textContent, /Exporting now, 3 of 29 files: Starting SolidWorks/);
-    assert.equal(app.$("#overnight-jobs button[data-remove]").disabled, true);
+    assert.equal(app.$("#overnight-jobs button[data-remove]").textContent, "Stop");
+    assert.equal(app.$("#overnight-jobs button[data-remove]").disabled, false);
     assert.equal(app.$("#overnight-run-now").disabled, true);
 
     app.$("#overnight-done button[data-folder]").click();

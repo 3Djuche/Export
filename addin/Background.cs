@@ -15,18 +15,18 @@ using SolidWorks.Interop.swconst;
 
 namespace AutoExport
 {
-    // Export in background: the window's export, run by a program of its own (AutoExport.Worker.exe) in a SolidWorks
-    // it starts out of sight, so the user's SolidWorks stays free, and a crash of that SolidWorks costs no more than the
-    // file it was writing. The background program:
-    //   - starts SolidWorks hidden, opens the scanned document (as saved on disk) in the same configuration, and scans
-    //     it as the window did, so the window's files find the same rows;
+    // Exports run by a program of their own (AutoExport.Worker.exe) in a SolidWorks it starts out of sight, so the
+    // user's SolidWorks stays free, and a crash of that SolidWorks costs no more than the file it was writing. The
+    // window's Export (and Tonight, and Batch) add jobs to a list (Overnight.cs), which the background program runs
+    // one after another. For each job it:
+    //   - opens the scanned document (as saved on disk) in the same configuration in its SolidWorks, and scans it as
+    //     the window did, so the window's files find the same rows;
     //   - exports the files a few parts at a time, each part's files in one go, as the add-in does;
-    //   - starts a fresh SolidWorks after every PartsPerSolidWorks parts, and after a crash (or when SolidWorks has done
-    //     nothing for StuckAfter), carrying on from the file it was on; a file that SolidWorks crashes on twice is
-    //     marked failed and left;
+    //   - starts a fresh SolidWorks after every PartsPerSolidWorks parts, and after a crash, a fault inside SolidWorks,
+    //     an emptied session, or StuckAfter without a step, carrying on from the file it was on; a file that fails
+    //     SolidWorks twice is marked failed and left;
     //   - writes the report and zip once, at the end, over all the files.
-    // It talks to the add-in in JSON lines: progress on its standard output, as the add-in's own pushes, and the
-    // export's answer last; "stop" on its standard input stops it after the file being written.
+    // The SolidWorks is kept between jobs, and for KeepWarm after the last, so the next export starts at once.
     public sealed partial class AddIn
     {
         private const string WorkerExe = "AutoExport.Worker.exe";
@@ -34,6 +34,15 @@ namespace AutoExport
         private const int PartsPerSolidWorks = 12;
         // A SolidWorks that hasn't logged a step for this long is taken as stuck, closed, and started again.
         private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(10);
+        // The background SolidWorks is kept this long after the last job, for the next export.
+        private static readonly TimeSpan KeepWarm = TimeSpan.FromMinutes(15);
+
+        // In the background program: its SolidWorks (kept between jobs), how many parts it has exported, and whether
+        // a job is running (the watchdog only acts then).
+        private Process backgroundSolidWorks;
+        private int backgroundParts;
+        private volatile bool jobRunning;
+        private string backgroundDocument;
 
         private sealed class BackgroundJob
         {
@@ -44,69 +53,21 @@ namespace AutoExport
             public Output[] Outputs { get; set; }
             public int Build { get; set; }
             public string[][] Report { get; set; }
-            // Overnight jobs (Overnight.cs): the document's title, and when the job was added.
+            // The document's title, and when the job was added.
             public string Title { get; set; }
             public string Queued { get; set; }
+            // "now", or the local time to run it ("2026-12-03T17:00:00"); an older Tonight job's "tonight" runs at 10 PM.
+            public string RunAt { get; set; }
         }
 
         // ---------------------------------------------------------------------------------------------------------
-        // In the add-in: starting the background program and passing on what it says
+        // In the add-in
         // ---------------------------------------------------------------------------------------------------------
 
-        private void ExportInBackground(Session current, Request message, ExportSettings settings)
-        {
-            if (current.Worker != null && !current.Worker.HasExited)
-                throw new InvalidOperationException("A background export is already running.");
-            var job = MakeJob(current, message, settings);
-            string folder = Path.Combine(AppDataFolder(), "jobs");
-            Directory.CreateDirectory(folder);
-            foreach (var old in Directory.GetFiles(folder, "job-*.json").Where(file => File.GetLastWriteTime(file) < DateTime.Now.AddDays(-7)))
-                try { File.Delete(old); } catch (Exception) { }
-            string jobFile = Path.Combine(folder, "job-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".json");
-            File.WriteAllText(jobFile, Serializer().Serialize(job), new UTF8Encoding(false));
-
-            string executable = WorkerPath();
-            var process = new Process {
-                StartInfo = new ProcessStartInfo(executable, "\"" + jobFile + "\"") {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
-                    StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = Path.GetDirectoryName(executable)
-                }
-            };
-            process.Start();
-            current.Worker = process;
-            current.Cancel = false;
-            int requestId = current.RequestId;
-            var reader = new Thread(() => {
-                bool answered = false;
-                try
-                {
-                    string line;
-                    while ((line = process.StandardOutput.ReadLine()) != null)
-                    {
-                        if (line.Trim().Length == 0) continue;
-                        // The export's answer ends it; anything else is progress, passed on as it is.
-                        if (Regex.IsMatch(line, "^\\s*\\{\\s*\"type\"\\s*:\\s*\"(exported|error)\""))
-                        {
-                            ReplyTo(current, requestId, line);
-                            answered = true;
-                        }
-                        else lock (current.InputLock) current.Input.WriteLine(line);
-                    }
-                }
-                catch (Exception) { }
-                try { process.WaitForExit(10000); } catch (Exception) { }
-                if (!answered)
-                    ReplyTo(current, requestId, Serializer().Serialize(new {
-                        type = "error", message = "The background export stopped before it finished. The files it wrote are in place; " +
-                            "%LOCALAPPDATA%\\AutoExport\\export.log says where it stopped." }));
-                current.Worker = null;
-            }) { IsBackground = true, Name = "Auto Export background reader" };
-            reader.Start();
-        }
-
-        // The job for the window's export request, after checking a background SolidWorks can do it: the document
-        // and the parts it exports are saved (it reads them from disk).
-        private BackgroundJob MakeJob(Session current, Request message, ExportSettings settings)
+        // The job for the window's export request. The background SolidWorks reads the files as saved, so the
+        // document and the parts it exports are saved first if they've changed; `notes` says what was saved, or why
+        // a change isn't in the export.
+        private BackgroundJob MakeJob(Session current, Request message, ExportSettings settings, List<string> notes)
         {
             var outputs = message.Outputs ?? new Output[0];
             if (outputs.Length == 0) throw new InvalidOperationException("Nothing to export. Check some rows and choose a format.");
@@ -114,33 +75,52 @@ namespace AutoExport
                 throw new InvalidOperationException("The scanned document is no longer open. Choose one and try again.");
             string document = SafePath(current.Document);
             if (String.IsNullOrEmpty(document) || !File.Exists(document))
-                throw new InvalidOperationException(current.DocumentTitle + " hasn't been saved, so a background SolidWorks can't open it. Save it, or export without the background.");
+                throw new InvalidOperationException(current.DocumentTitle + " has never been saved. Save it once (File > Save As), then export.");
 
-            // The background SolidWorks reads the files as saved: unsaved changes wouldn't be in what it exports.
-            var unsaved = new List<string>();
-            Action<IModelDoc2> check = model => {
-                try { if (model != null && model.GetSaveFlag() && !unsaved.Contains(model.GetTitle())) unsaved.Add(model.GetTitle()); }
-                catch (Exception) { }
-            };
-            check(current.Document);
+            // The parts first, then the document that holds them.
+            var models = new List<IModelDoc2>();
             foreach (var output in outputs)
             {
                 Row row;
-                if (output.Row != null && current.Rows.TryGetValue(output.Row, out row)) check(row.Model);
+                if (output.Row != null && current.Rows.TryGetValue(output.Row, out row) && row.Model != null && !models.Any(model => ReferenceEquals(model, row.Model)))
+                    models.Add(row.Model);
             }
-            // Parts whose cut list the scan itself updated count as changed only by the scan.
-            unsaved.RemoveAll(title => CutListsBuilt.Contains(title));
-            if (unsaved.Count > 0)
-                throw new InvalidOperationException("Save " + (unsaved.Count == 1 ? unsaved[0] : unsaved.Count + " documents (" +
-                    String.Join(", ", unsaved.Take(5)) + (unsaved.Count > 5 ? ", ..." : "") + ")") +
-                    " first: the background SolidWorks exports the files as they're saved on disk.");
+            if (!models.Any(model => ReferenceEquals(model, current.Document))) models.Add(current.Document);
+            var saved = new List<string>();
+            foreach (var model in models)
+            {
+                string title;
+                try
+                {
+                    if (!model.GetSaveFlag()) continue;
+                    title = model.GetTitle();
+                }
+                catch (Exception) { continue; }
+                // Changed only by the scan (its cut list brought up to date): the background scan does the same.
+                if (CutListsBuilt.Contains(title)) continue;
+                bool readOnly = false;
+                try { readOnly = model.IsOpenedReadOnly(); } catch (Exception) { }
+                if (readOnly)
+                {
+                    notes.Add(title + " is open read-only, so its unsaved changes aren't in the export.");
+                    continue;
+                }
+                int errors = 0, warnings = 0;
+                bool ok;
+                try { ok = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings); }
+                catch (Exception error) { throw new InvalidOperationException("SolidWorks couldn't save " + title + " (" + error.Message + "). Save it yourself, then export."); }
+                if (!ok) throw new InvalidOperationException("SolidWorks couldn't save " + title + " (error " + errors + "). Save it yourself, then export.");
+                ExportLog.Note("Saved " + title + " for the background export.");
+                saved.Add(title);
+            }
+            if (saved.Count > 0)
+                notes.Insert(0, "Saved " + (saved.Count == 1 ? saved[0] : saved.Count + " documents (" + String.Join(", ", saved.Take(3)) + (saved.Count > 3 ? ", ..." : "") + ")") + ".");
 
-            var job = new BackgroundJob {
+            return new BackgroundJob {
                 SolidWorks = SolidWorksProgram(app.GetExecutablePath()), Document = document, Configuration = ActiveConfiguration(current.Document),
                 Settings = settings, Outputs = outputs, Build = Math.Max(1, Math.Min(100000, message.BuildQuantity)), Report = message.Report,
                 Title = current.DocumentTitle, Queued = DateTime.Now.ToString("s", CultureInfo.InvariantCulture)
             };
-            return job;
         }
 
         private static string AppDataFolder()
@@ -156,70 +136,28 @@ namespace AutoExport
             return executable;
         }
 
-        // The answer to request `id`, written when the background program gives it (from the reader thread).
-        private static void ReplyTo(Session current, int id, string json)
-        {
-            try
-            {
-                json = json.Trim();
-                if (id > 0 && json.StartsWith("{"))
-                    json = "{\"requestId\":" + id.ToString(CultureInfo.InvariantCulture) + "," + json.Substring(1);
-                lock (current.InputLock) current.Input.WriteLine(json);
-            }
-            catch (Exception) { }
-        }
-
-        // Asks the background program to stop after the file being written (from the window reader thread).
-        private static void StopWorker(Session current)
-        {
-            var worker = current.Worker;
-            if (worker == null) return;
-            try { if (!worker.HasExited) worker.StandardInput.WriteLine("stop"); } catch (Exception) { }
-        }
-
         // ---------------------------------------------------------------------------------------------------------
         // In the background program
         // ---------------------------------------------------------------------------------------------------------
 
-        // The background program's work: called by AutoExport.Worker.exe with the job file. Returns its exit code.
-        public static int RunInBackground(string jobFile)
+        // Runs one job and returns its answer (JSON, as the add-in's export answer). Progress goes to `say`; the job
+        // stops after the file being written once `stopFile` exists. The SolidWorks it ends with is kept
+        // (backgroundSolidWorks) for the next job.
+        private string RunJob(BackgroundJob job, string stopFile, Action<object> say)
         {
-            var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
-            var serializer = Serializer();
-            Action<object> say = message => { try { output.WriteLine(serializer.Serialize(message)); } catch (Exception) { } };
-            BackgroundJob job;
-            try { job = serializer.Deserialize<BackgroundJob>(File.ReadAllText(jobFile)); }
-            catch (Exception error) { say(new { type = "error", message = "The background export couldn't read its job: " + error.Message }); return 2; }
-            // SolidWorks turns calls away while it's busy (loading, rebuilding); the filter has them tried again.
-            try { IOleMessageFilter previous; CoRegisterMessageFilter(new RetryFilter(), out previous); }
-            catch (Exception) { }
-            try
-            {
-                output.WriteLine(new AddIn().RunJob(job, output, say, true));
-                return 0;
-            }
-            catch (Exception error)
-            {
-                ExportLog.Note("The background export stopped: " + error);
-                say(new { type = "error", message = "The background export stopped: " + error.Message });
-                return 1;
-            }
-        }
-
-        // Runs one job and returns its answer (JSON, as the add-in's export answer). `stoppable`: "stop" on standard
-        // input stops it (the window's Stop; overnight jobs have no window).
-        private string RunJob(BackgroundJob job, StreamWriter output, Action<object> say, bool stoppable)
-        {
-            // Set when the job is over, ending its heartbeat and watchdog.
+            // Set when the job is over, ending its heartbeat.
             var over = new ManualResetEvent(false);
             var settings = (job.Settings ?? ExportSettings.Defaults()).Clean();
             var outputs = job.Outputs ?? new Output[0];
             var results = new Dictionary<string, object>[outputs.Length];
             var crashes = new int[outputs.Length];
             var clock = Stopwatch.StartNew();
-            var current = new Session { Input = output, ProgressTotal = outputs.Length, StopIfDocumentCloses = true };
-            // What the background export is doing, said again every few seconds while nothing else is said (starting
-            // SolidWorks and opening an assembly take minutes), so the window knows it's still going.
+            var lines = new StreamWriter(new LineStream(line => {
+                try { say(Serializer().DeserializeObject(line)); } catch (Exception) { }
+            }), new UTF8Encoding(false)) { AutoFlush = true };
+            var current = new Session { Input = lines, ProgressTotal = outputs.Length, StopIfDocumentCloses = true };
+            // What the export is doing, said again every few seconds while nothing else is said (starting SolidWorks
+            // and opening an assembly take minutes), so the window knows it's still going.
             string doing = null;
             var lastSaid = Stopwatch.StartNew();
             Action<string> status = text => {
@@ -228,55 +166,48 @@ namespace AutoExport
                 lock (current.InputLock) { say(new { type = "progress", push = true, done = results.Count(result => result != null), total = outputs.Length, text }); lastSaid.Restart(); }
             };
             new Thread(() => {
-                while (!over.WaitOne(5000))
+                while (!over.WaitOne(1000))
                 {
+                    if (stopFile != null && !current.Cancel && File.Exists(stopFile))
+                    {
+                        ExportLog.Note("Stop asked for; stopping after the file being written.");
+                        current.Cancel = true;
+                    }
                     if (doing == null || lastSaid.Elapsed < TimeSpan.FromSeconds(10)) continue;
                     lock (current.InputLock) { say(new { type = "progress", push = true, done = results.Count(result => result != null), total = outputs.Length, text = doing }); lastSaid.Restart(); }
                 }
             }) { IsBackground = true, Name = "Auto Export heartbeat" }.Start();
 
-            // "stop" from the add-in stops the export after the file being written.
-            if (stoppable) new Thread(() => {
-                try
-                {
-                    string line;
-                    while ((line = Console.In.ReadLine()) != null)
-                        if (line.Trim() == "stop") current.Cancel = true;
-                }
-                catch (Exception) { }
-            }) { IsBackground = true, Name = "Auto Export stop reader" }.Start();
-
             ExportLog.Start("Background export of " + outputs.Length + " files from " + job.Document + " [" + job.Configuration + "]");
             // Each output is identified by its index; the ones still to do, in the window's order.
             var pending = Enumerable.Range(0, outputs.Length).ToList();
-            Process solidWorks = null;
-            var watchdog = new Thread(() => {
-                while (!over.WaitOne(30000))
+            // The SolidWorks kept from the last job, if it's still well.
+            Process solidWorks = backgroundSolidWorks;
+            backgroundSolidWorks = null;
+            if (solidWorks != null && (solidWorks.HasExited || !Responds(app)))
+            {
+                CloseSolidWorks(solidWorks, false);
+                solidWorks = null;
+            }
+            else if (solidWorks != null && backgroundParts >= PartsPerSolidWorks)
+            {
+                CloseSolidWorks(solidWorks, true);
+                solidWorks = null;
+            }
+            else if (solidWorks != null)
+            {
+                ExportLog.Note("  using the SolidWorks already running in the background (process " + solidWorks.Id + ")");
+                // Another document's files are closed first; the same document's stay open (it opens at once).
+                try
                 {
-                    var running = solidWorks;
-                    if (running != null && DateTime.Now - ExportLog.LastActivity > StuckAfter)
-                    {
-                        ExportLog.Note("SolidWorks has done nothing for " + StuckAfter.TotalMinutes + " minutes; closing it to start again.");
-                        try { if (!running.HasExited) running.Kill(); } catch (Exception) { }
-                    }
+                    if (!String.Equals(backgroundDocument, job.Document, StringComparison.OrdinalIgnoreCase)) app.CloseAllDocuments(true);
                 }
-            }) { IsBackground = true, Name = "Auto Export watchdog" };
-            watchdog.Start();
-
-            // SolidWorks hidden (Visible false) still showed a document's window on the user's screen once, and
-            // closing it, thinking it a stray copy, emptied the background session. Any window of its that shows is
-            // hidden again at once (and noted in the log).
-            new Thread(() => {
-                var noted = new HashSet<IntPtr>();
-                while (!over.WaitOne(250))
-                {
-                    var running = solidWorks;
-                    if (running == null) continue;
-                    try { HideWindows(running.Id, noted); }
-                    catch (Exception) { return; }   // not on Windows (the tests)
-                }
-            }) { IsBackground = true, Name = "Auto Export window hider" }.Start();
+                catch (Exception) { }
+            }
+            backgroundSolidWorks = solidWorks;
+            bool scanned = false;
             int starts = 0;
+            jobRunning = true;
             try
             {
                 while (pending.Count > 0 && !current.Cancel)
@@ -286,20 +217,28 @@ namespace AutoExport
                         if (++starts > 2 + outputs.Length / PartsPerSolidWorks * 2 + 4)
                             throw new InvalidOperationException("SolidWorks had to be started again too many times.");
                         status(starts == 1 ? "Starting SolidWorks in the background..." : "Starting SolidWorks again in the background, to carry on...");
-                        solidWorks = StartSolidWorks(job.SolidWorks);
+                        solidWorks = backgroundSolidWorks = StartSolidWorks(job.SolidWorks);
+                        backgroundParts = 0;
+                        scanned = false;
+                    }
+                    if (!scanned)
+                    {
                         status("Opening " + Path.GetFileName(job.Document) + " and reading it, as the window did...");
                         OpenAndScan(current, job, settings);
+                        backgroundDocument = job.Document;
+                        scanned = true;
                     }
 
                     // The next few parts' files (each part's files together, as the add-in exports them).
                     var rowsInChunk = new List<string>();
                     var chunk = new List<int>();
+                    int room = Math.Max(1, PartsPerSolidWorks - backgroundParts);
                     foreach (int index in pending)
                     {
                         string row = outputs[index].Row ?? "";
                         if (!rowsInChunk.Contains(row))
                         {
-                            if (rowsInChunk.Count >= PartsPerSolidWorks) continue;
+                            if (rowsInChunk.Count >= room) continue;
                             rowsInChunk.Add(row);
                         }
                         chunk.Add(index);
@@ -310,7 +249,7 @@ namespace AutoExport
                         var wanted = outputs[index];
                         if (wanted.Kind == "drawing" ? current.Drawings.ContainsKey(wanted.Row ?? "") : current.Rows.ContainsKey(wanted.Row ?? "")) continue;
                         results[index] = Result("failed", wanted.File, "The background SolidWorks didn't find this in " + Path.GetFileName(job.Document) +
-                            " (was it changed since the scan?). Export it without the background.");
+                            " (was it changed since the scan?). Scan it again and export.");
                         chunk.Remove(index);
                         pending.Remove(index);
                     }
@@ -326,6 +265,7 @@ namespace AutoExport
                     current.SolidWorksFaulted = false;
                     try { Export(current, chunk.Select(index => outputs[index]).ToArray(), partSettings, job.Build, null); }
                     catch (Exception error) { ExportLog.Note("The export stopped: " + error.Message); }
+                    backgroundParts += rowsInChunk.Count;
 
                     // Gone, not answering, or still running with the assembly no longer open in it (it was found
                     // emptied once, partway through an overnight run): any of these starts a fresh SolidWorks.
@@ -362,20 +302,27 @@ namespace AutoExport
                             faulted ? "SolidWorks failed inside; starting it again to carry on from the next file..." :
                             "SolidWorks closed partway; starting it again to carry on from the next file...");
                         CloseSolidWorks(solidWorks, emptied || faulted);
-                        solidWorks = null;
+                        solidWorks = backgroundSolidWorks = null;
                     }
-                    else if (pending.Count > 0 && !current.Cancel)
+                    else if (pending.Count > 0 && !current.Cancel && backgroundParts >= PartsPerSolidWorks)
                     {
                         // A fresh SolidWorks for the next parts.
                         status("Starting a fresh SolidWorks for the next parts...");
                         CloseSolidWorks(solidWorks, true);
-                        solidWorks = null;
+                        solidWorks = backgroundSolidWorks = null;
                     }
                 }
             }
+            catch (Exception)
+            {
+                // A SolidWorks left in doubt isn't kept.
+                if (solidWorks != null) CloseSolidWorks(solidWorks, !solidWorks.HasExited);
+                backgroundSolidWorks = null;
+                throw;
+            }
             finally
             {
-                if (solidWorks != null) CloseSolidWorks(solidWorks, true);
+                jobRunning = false;
                 over.Set();
             }
 
@@ -383,10 +330,50 @@ namespace AutoExport
             current.Warnings.Clear();
             var answer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds);
             string json = Serializer().Serialize(answer);
-            // Any warning goes last, so the answer still starts with its type (which the add-in looks for).
+            // Any warning goes last, so the answer still starts with its type.
             if (current.Warnings.Count > 0 && json.EndsWith("}"))
                 json = json.Substring(0, json.Length - 1) + ",\"warning\":" + Serializer().Serialize(String.Join(" ", current.Warnings)) + "}";
             return json;
+        }
+
+        // The background SolidWorks' watchdog and window hider, for as long as the background program runs.
+        private void WatchBackgroundSolidWorks(ManualResetEvent over)
+        {
+            new Thread(() => {
+                while (!over.WaitOne(30000))
+                {
+                    var running = backgroundSolidWorks;
+                    if (running != null && jobRunning && DateTime.Now - ExportLog.LastActivity > StuckAfter)
+                    {
+                        ExportLog.Note("SolidWorks has done nothing for " + StuckAfter.TotalMinutes + " minutes; closing it to start again.");
+                        try { if (!running.HasExited) running.Kill(); } catch (Exception) { }
+                    }
+                }
+            }) { IsBackground = true, Name = "Auto Export watchdog" }.Start();
+
+            // SolidWorks hidden (Visible false) still showed its window on the user's screen as a document opened, and
+            // closing it, thinking it a stray copy, emptied the background session. Any window of its that shows is
+            // hidden again at once (and noted in the log).
+            new Thread(() => {
+                var noted = new HashSet<IntPtr>();
+                while (!over.WaitOne(250))
+                {
+                    var running = backgroundSolidWorks;
+                    if (running == null) continue;
+                    try { HideWindows(running.Id, noted); }
+                    catch (Exception) { return; }   // not on Windows (the tests)
+                }
+            }) { IsBackground = true, Name = "Auto Export window hider" }.Start();
+        }
+
+        // Closes the kept SolidWorks (the background program is done).
+        private void CloseBackgroundSolidWorks()
+        {
+            var solidWorks = backgroundSolidWorks;
+            backgroundSolidWorks = null;
+            if (solidWorks == null) return;
+            ExportLog.Note("Closing the background SolidWorks.");
+            CloseSolidWorks(solidWorks, !solidWorks.HasExited);
         }
 
         // Opens the job's document in the background SolidWorks, in its configuration, and scans it.

@@ -10,7 +10,7 @@
     <label class="check" id="all-configurations-option" hidden title="List every configuration of this part, each exported separately"><input type="checkbox" id="all-configurations"> Every configuration</label>
     <span class="spacer"></span>
     <button type="button" id="open-batch" title="Export several documents in one run: open ones, or a folder of parts">Batch...</button>
-    <button type="button" id="open-overnight" title="Exports waiting to run overnight, and how the last ones went">Overnight...</button>
+    <button type="button" id="open-overnight" title="Exports running and waiting (now and later), and how the last ones went">Exports...</button>
     <button type="button" id="open-folder" class="icon-button" title="Open the export folder" aria-label="Open the export folder"><img src="icons/folder.svg" alt=""></button>
     <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><img src="icons/settings.svg" alt=""></button>
   </header>
@@ -130,9 +130,8 @@
     </div>
     <button id="stop-export" type="button" hidden title="Finish the file being written, then stop">Stop</button>
     <button id="cancel" type="button">Close</button>
-    <button id="export-tonight" type="button" disabled title="Add these files to the overnight exports: they're exported in the background at the time set under Overnight, as saved on disk then.">Tonight</button>
-    <button id="export-background" type="button" disabled title="Export in a SolidWorks of its own, out of sight: your SolidWorks stays free, and if that SolidWorks crashes it's started again and carries on. Exports the files as saved on disk.">In background</button>
-    <button id="export" type="button" class="primary" disabled>Export</button>
+    <select id="export-when" aria-label="When to export" title="When to export: now, or at a later hour, in the background (the computer is woken if it's asleep). Changed documents are saved when you click Export."><option value="now">Now</option></select>
+    <button id="export" type="button" class="primary" disabled title="Export these files now, in a SolidWorks of its own out of sight, so yours stays free. Changed documents are saved first.">Export</button>
   </footer>
 </div>
 
@@ -140,7 +139,7 @@
   <header class="toolbar"><h2 id="batch-title">Batch export</h2><span class="spacer"></span><button type="button" id="close-batch">Back</button></header>
   <div class="settings-content">
     <div class="settings-group">
-      <p class="hint">Each document is scanned and exported in turn, with the formats rows start with (Settings), and the file names, folders, build quantity, report and zip set in the main window. Choices made in a document's own rows aren't used. Files that weren't open are opened, and closed again after.</p>
+      <p class="hint">Each document is scanned in turn, with the formats rows start with (Settings), and the file names, folders, build quantity, report and zip set in the main window, and added to the exports, which run one after another in the background (changed documents are saved first). Choices made in a document's own rows aren't used. Files that weren't open are opened, and closed again after.</p>
       <fieldset>
         <legend>Open in SolidWorks</legend>
         <div id="batch-open" class="batch-list"></div>
@@ -171,31 +170,27 @@
 </section>
 
 <section id="overnight-panel" class="page" hidden aria-labelledby="overnight-title">
-  <header class="toolbar"><h2 id="overnight-title">Overnight exports</h2><span class="spacer"></span><button type="button" id="close-overnight">Back</button></header>
+  <header class="toolbar"><h2 id="overnight-title">Exports</h2><span class="spacer"></span><button type="button" id="close-overnight">Back</button></header>
   <div class="settings-content">
     <div class="settings-group">
-      <p class="hint">Exports added with Tonight run in the background, one after another, starting at this time each night. Each is exported as its files are saved on disk at that time. Leave the computer on (asleep is fine: it's woken) and stay signed in (a locked screen is fine).</p>
-      <div class="overnight-time-row">
-        <label>Start at <input type="time" id="overnight-time" value="22:00"></label>
-        <button type="button" id="overnight-set-time" disabled>Set time</button>
-        <span id="overnight-scheduled" class="hint"></span>
-      </div>
+      <p class="hint">Exports run in the background, one after another: straight away, or at the time chosen beside Export. For a later export, leave the computer on (asleep is fine: it's woken) and stay signed in (a locked screen is fine); one missed while it was off runs as soon as it's back.</p>
+      <p id="overnight-scheduled" class="hint" hidden></p>
       <fieldset>
-        <legend>Waiting</legend>
+        <legend>Running and waiting</legend>
         <ul id="overnight-jobs" class="overnight-list"></ul>
-        <p id="overnight-jobs-none" class="hint">Nothing is waiting. Check files in the main window and click Tonight.</p>
+        <p id="overnight-jobs-none" class="hint">Nothing is running or waiting. Check files in the main window and click Export.</p>
       </fieldset>
       <fieldset>
         <legend>Finished</legend>
         <ul id="overnight-done" class="overnight-list"></ul>
-        <p id="overnight-done-none" class="hint">No overnight exports have run yet.</p>
+        <p id="overnight-done-none" class="hint">No exports have run in the background yet.</p>
       </fieldset>
     </div>
   </div>
   <footer class="statusbar">
     <div class="messages"><output id="overnight-status" role="status"></output></div>
     <button type="button" id="overnight-refresh">Refresh</button>
-    <button type="button" id="overnight-run-now" title="Start the waiting exports now, in the background, instead of waiting for tonight">Run now</button>
+    <button type="button" id="overnight-run-now" title="Start every waiting export now, the later ones included, in the background">Run now</button>
   </footer>
 </section>
 
@@ -349,6 +344,11 @@
           <label class="check"><input type="checkbox" id="find-other-drawings"> Find drawings with other names too (checks every drawing in each model's folder, which is slower)</label>
           <p class="hint">Each model's drawing is found beside it, under the same name, as SolidWorks names drawings, and only when the drawing really shows that model.</p>
           <p class="hint">Suppressed components and envelopes are never listed.</p>
+        </fieldset>
+        <fieldset>
+          <legend>Where exports run</legend>
+          <label class="check"><input type="checkbox" id="export-in-my-solidworks"> Export in my SolidWorks instead of in the background</label>
+          <p class="hint">Off (best): exports run in a SolidWorks of their own, out of sight, so yours stays free and a crash there costs you nothing; changed documents are saved first. On: your SolidWorks is busy until the export finishes, and nothing is saved for it. An export set for later always runs in the background.</p>
         </fieldset>
         <fieldset>
           <legend>After exporting</legend>

@@ -15,6 +15,7 @@ part, and DXF or DWG flat patterns for every piece of sheet metal.
 - [Folders](#folders)
 - [Exporting](#exporting)
 - [Batch export](#batch-export)
+- [Exports in the background](#exports-in-the-background)
 - [Settings](#settings)
 - [Presets](#presets)
 - [Troubleshooting](#troubleshooting)
@@ -235,12 +236,16 @@ An unsaved document has no folder, so choose one under Save to.
 
 ## Exporting
 
-Click **Export**. SolidWorks is busy until it finishes; the progress bar and status line show each file as it's
-written. **Stop** finishes the file being written and stops there.
+Click **Export** (or choose a later hour in the list beside it first, see [Later](#later)). Auto Export saves the
+documents you've changed (the document and the parts it exports), then exports
+in a SolidWorks of its own, out of sight, so yours stays free: keep working, or scan another document, while it runs.
+The progress bar and status line follow it; **Stop** finishes the file being written and stops there. See
+[Exports in the background](#exports-in-the-background).
 
-For each row, Auto Export opens the model in its own window if it isn't already, switches it to the row's configuration,
-writes its files, switches it back and closes the window it opened. When it's done, SolidWorks is back on the document
-you started from.
+To export in your own SolidWorks instead, tick Settings > Export options > Where exports run > **Export in my SolidWorks**.
+Then SolidWorks is busy until it finishes, and nothing is saved for it. For each row, Auto Export opens the model in its
+own window if it isn't already, switches it to the row's configuration, writes its files, switches it back and closes
+the window it opened. When it's done, SolidWorks is back on the document you started from.
 
 The table then shows each row's result, and the details list each file with its result. **Open folder** opens the
 folder the files went to (or turn on **Open the export folder** in Settings to open it every time).
@@ -273,8 +278,11 @@ An assembly with sheet-metal parts has DXF, DWG and Drawing in its checklist too
 **Batch...** (top right) exports several documents in one run: tick open parts and assemblies, and/or click **Add a
 folder...** to list the parts and assemblies in a folder (with its subfolders if you tick that; the Parts and
 Assemblies boxes filter the list). **Export** then takes each in turn: it's scanned, its rows start with the formats in
-Settings (choices made in a document's own rows aren't used), and it's exported with the file names, folders, build
-quantity, report and zip set in the main window. Files that weren't open are opened and closed again afterwards.
+Settings (choices made in a document's own rows aren't used), and it's added to the exports with the file names,
+folders, build quantity, report and zip set in the main window, now or at the time chosen beside Export; they run one
+after another in the background, and
+**Exports...** shows how they go (with Export in my SolidWorks ticked, each is exported there and then). Files that
+weren't open are opened and closed again afterwards.
 
 The progress list shows each document's result. **Stop** finishes the document being exported and stops there. When the
 batch is done, the window goes back to the document it was on.
@@ -340,40 +348,41 @@ STEP". The Export bar shows the preset in use, and "(changed)" once you change s
 - **Save current settings as preset**, **Load**, **Rename** and **Delete** work on the list.
 - **Export to file** and **Import from file** move presets between computers.
 
-## Exporting in the background
+## Exports in the background
 
-**In background** (beside Export) runs the same export in a SolidWorks of its own, out of sight, so your SolidWorks
-stays free to work in while it runs. It's meant for long exports, such as an assembly's dozens of flat patterns:
+Export and Batch add exports to one list, which a background program runs one after another, each in a SolidWorks of
+its own, out of sight:
 
-- It starts SolidWorks hidden, opens the document you scanned (as saved on disk, in the same configuration), reads it as
-  the window did, and writes the same files, with the same names, folders, bend lines and notes, report and zip.
-- It starts a fresh SolidWorks every 12 parts, and if that SolidWorks closes or stops responding, it starts it again
-  and carries on from the file it was on. A file that SolidWorks closes on twice is marked failed and left.
-- Progress shows in the window as usual; **Stop** stops it after the file being written.
-- It exports the files as they're saved: save your changes first (it says which documents have unsaved changes).
-- It's a second SolidWorks session while it runs. That's usually fine with a standalone license; a network license
-  may take a second seat.
-- Starting SolidWorks and opening the assembly take a minute or two before the first file, and again at each fresh
-  start.
+- It opens the document you scanned (as saved on disk, in the same configuration), reads it as the window did, and
+  writes the same files, with the same names, folders, bend lines and notes, report and zip.
+- Changed documents are saved when you click Export. A document open read-only can't be saved, so its changes aren't
+  in the export (the status line says so).
+- It starts a fresh SolidWorks every 12 parts, and if that SolidWorks closes, stops responding, or fails inside, it
+  starts it again and carries on from the file it was on. A file that fails SolidWorks twice is marked failed and left.
+- The first export starts SolidWorks and opens the assembly: a minute or two before the first file. SolidWorks is then
+  kept for 15 minutes after the last export, so the next one starts at once.
+- If a SolidWorks window shows up that you didn't open, it's the background one: it's hidden again straight away. Don't
+  close it.
+- It's a second SolidWorks session while it runs. That's usually fine with a standalone license; a network license may
+  take a second seat. If it can't run, tick **Export in my SolidWorks** (Settings > Export options > Where exports run).
 
-## Overnight exports
+**Exports...** (toolbar) lists what's running (with how far it is, and **Stop**), what's waiting (**Next**, or **At**
+its time, each with **Remove**), and how the last exports went: the files written, any that failed and why, and
+**Open folder**. **Run now** starts every waiting export straight away, the later ones included.
 
-**Tonight** (beside In background) adds the export to the overnight exports instead of running it now. At the time set
-under **Overnight...** (toolbar), Windows starts the background export, which runs every waiting export one after
-another, each just as **In background** would.
+### Later
 
-- Set the start time under **Overnight... > Start at** and click **Set time**. It's 10:00 PM until you change it. The
-  first Tonight (or Set time) creates a Windows scheduled task, **Auto Export overnight**, which runs every night at
-  that time and ends at once when nothing is waiting.
-- Leave the computer on and stay signed in. A locked screen is fine, and a computer that's asleep is woken for it. A
-  computer that's off or signed out at that time skips that night; the exports wait for the next.
-- Each export uses the files as they're saved on disk when it runs, so you can keep working and saving after clicking
-  Tonight. Save before you leave: unsaved changes aren't exported.
-- **Overnight...** lists what's waiting (with **Remove**), what's running now and how far it is, and how the last
-  exports went: the files written, any that failed and why, and **Open folder**. **Run now** starts the waiting
-  exports straight away, in the background.
-- Exports added while the overnight run is going are picked up by it.
-- The report and zip are written as usual. The export folder doesn't open on its own overnight.
+The list beside Export says when to export: **Now**, or one of the next 24 whole hours (at 4:15 PM: Now, 5:00 PM,
+6:00 PM, and so on; times after midnight say Tomorrow). The button then says the time ("Export 9 files at 5:00 PM").
+Clicking it saves what's changed and adds the export to the list for that time; the list goes back to Now.
+
+- At that time Windows starts the background program (a scheduled task, **Auto Export scheduled**, with a trigger for
+  each waiting export's time; it's removed when nothing is waiting, and when Auto Export is uninstalled).
+- Leave the computer on and stay signed in. A locked screen is fine, and a computer that's asleep is woken for it. An
+  export whose time passed while the computer was off runs as soon as it's back on.
+- Each export uses the files as they're saved on disk when it runs, so changes you save in the meantime are in it.
+- An export set for later always runs in the background, even with Export in my SolidWorks ticked. The report and zip
+  are written as usual; the export folder doesn't open on its own.
 
 ## Troubleshooting
 

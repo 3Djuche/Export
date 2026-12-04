@@ -11,17 +11,22 @@ using System.Threading;
 
 namespace AutoExport
 {
-    // Overnight exports: the window's Tonight button adds the export to a list (a job file in
-    // %LOCALAPPDATA%\AutoExport\overnight), and a Windows scheduled task ("Auto Export overnight") starts the background
-    // program with --overnight at the chosen time each night. It runs the waiting jobs one after another, each as a
-    // background export (Background.cs), and keeps what came of each in overnight\done for the window's Overnight page.
-    // The task runs as the signed-in user, only while they're signed in (a locked computer is fine), and wakes the
-    // computer from sleep; with nothing waiting it ends at once.
+    // The list of exports (%LOCALAPPDATA%\AutoExport\overnight). Export (and Batch) add a job to run now, or at a
+    // chosen time, saving changed documents first. A job to run now starts the background program
+    // (AutoExport.Worker.exe --now); for a job at a time, a Windows scheduled task ("Auto Export scheduled") has a
+    // trigger at each waiting job's time, which starts the background program then, waking the computer from sleep
+    // (a time missed while it was off runs as soon as it's back). The background program runs the jobs that are due,
+    // one after another (Background.cs), one at a time (the others wait their turn), keeping its SolidWorks between
+    // jobs and for a while after. What came of each job is kept in overnight\done, for the window (which follows the
+    // export it started now) and the Exports page. The task runs as the signed-in user, only while they're signed in
+    // (a locked computer is fine).
     public sealed partial class AddIn
     {
-        private const string OvernightTaskName = "Auto Export overnight";
+        private const string OvernightTaskName = "Auto Export scheduled";
+        // The earlier daily task (Tonight's), removed when the task is next set.
+        private const string OldOvernightTaskName = "Auto Export overnight";
         private const string OvernightMutex = @"Local\AutoExport.Overnight";
-        private const string DefaultOvernightTime = "22:00";
+        private const string RunAtFormat = "yyyy-MM-dd'T'HH:mm:ss";
         private const int OvernightResultsKept = 50;
 
         private sealed class OvernightResult
@@ -42,6 +47,8 @@ namespace AutoExport
             public string Error { get; set; }
             // The files that failed, and why (the first 50).
             public List<OvernightFailure> Failures { get; set; }
+            // The export's answer (JSON), for the window that started it; null when the job stopped with an error.
+            public string Answer { get; set; }
         }
 
         private sealed class OvernightFailure
@@ -60,15 +67,9 @@ namespace AutoExport
             public string Since { get; set; }
         }
 
-        private sealed class OvernightSchedule
-        {
-            public string Time { get; set; }
-        }
-
         private static string OvernightFolder() { return Path.Combine(AppDataFolder(), "overnight"); }
         private static string OvernightDoneFolder() { return Path.Combine(OvernightFolder(), "done"); }
         private static string OvernightRunningFile() { return Path.Combine(OvernightFolder(), "running.json"); }
-        private static string OvernightScheduleFile() { return Path.Combine(OvernightFolder(), "schedule.json"); }
 
         private static string NowText() { return DateTime.Now.ToString("s", CultureInfo.InvariantCulture); }
 
@@ -86,38 +87,42 @@ namespace AutoExport
             return name.EndsWith(".job.json", StringComparison.OrdinalIgnoreCase) ? name.Substring(0, name.Length - ".job.json".Length) : name;
         }
 
-        // The start time, "HH:mm" (24-hour).
-        private static string OvernightTime()
+        // When a job runs: null for now, else the time ("2026-12-03T17:00:00", local). An older Tonight job runs at the
+        // next 10 PM it's waited for.
+        internal static DateTime? RunTime(string runAt)
         {
-            try
-            {
-                if (File.Exists(OvernightScheduleFile()))
-                {
-                    var saved = Serializer().Deserialize<OvernightSchedule>(File.ReadAllText(OvernightScheduleFile()));
-                    if (saved != null && ValidTime(saved.Time)) return NormalTime(saved.Time);
-                }
-            }
-            catch (Exception) { }
-            return DefaultOvernightTime;
+            if (String.IsNullOrEmpty(runAt) || runAt == "now") return null;
+            DateTime time;
+            if (DateTime.TryParseExact(runAt, RunAtFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out time)) return time;
+            return DateTime.Today.AddHours(22);
         }
 
-        internal static bool ValidTime(string time)
+        // A job's time as people say it: "5:00 PM", "tomorrow 1:00 AM", "Sat 9:00 AM".
+        internal static string SpokenWhen(DateTime time, DateTime now)
         {
-            return time != null && Regex.IsMatch(time.Trim(), "^([01]?[0-9]|2[0-3]):[0-5][0-9]$");
+            string clock = time.ToString("h:mm tt", CultureInfo.InvariantCulture);
+            if (time.Date == now.Date) return clock;
+            if (time.Date == now.Date.AddDays(1)) return "tomorrow " + clock;
+            return time.ToString("ddd", CultureInfo.InvariantCulture) + " " + clock;
         }
 
-        internal static string NormalTime(string time)
+        // The window's chosen time: null for now (or a time already here), else the time. Refused past a week.
+        internal static DateTime? ChosenTime(string when, DateTime now)
         {
-            var parts = time.Trim().Split(':');
-            return Int32.Parse(parts[0], CultureInfo.InvariantCulture).ToString("00", CultureInfo.InvariantCulture) + ":" + parts[1];
+            if (String.IsNullOrEmpty(when) || when == "now") return null;
+            DateTime time;
+            if (!DateTime.TryParse(when, CultureInfo.InvariantCulture, DateTimeStyles.None, out time))
+                throw new InvalidOperationException("That export time (" + when + ") wasn't understood. Choose one from the list.");
+            if (time <= now.AddMinutes(1)) return null;
+            if (time > now.AddDays(7)) throw new InvalidOperationException("Choose a time within the next week.");
+            return new DateTime(time.Year, time.Month, time.Day, time.Hour, time.Minute, 0);
         }
 
-        // "10:00 PM"
-        internal static string SpokenTime(string time)
+        // Whether a job is due: to run now, or its time has come.
+        private static bool Due(string file)
         {
-            var parts = NormalTime(time).Split(':');
-            return DateTime.Today.AddHours(Int32.Parse(parts[0], CultureInfo.InvariantCulture)).AddMinutes(Int32.Parse(parts[1], CultureInfo.InvariantCulture))
-                .ToString("h:mm tt", CultureInfo.InvariantCulture);
+            var time = RunTime(RunAtOf(file));
+            return time == null || time.Value <= DateTime.Now.AddMinutes(1);
         }
 
         // When the overnight program is running (it holds the mutex while it runs).
@@ -134,41 +139,187 @@ namespace AutoExport
         // In the add-in: the window's Tonight button and Overnight page
         // ---------------------------------------------------------------------------------------------------------
 
-        private object QueueExport(Session current, Request message, ExportSettings settings)
+        private static string StopFile(string id) { return Path.Combine(OvernightFolder(), id + ".stop"); }
+        private static string DoneFile(string id) { return Path.Combine(OvernightDoneFolder(), id + ".json"); }
+        private static string JobFile(string id) { return Path.Combine(OvernightFolder(), id + ".job.json"); }
+
+        // Adds the window's export to the list: to run now, or at `time`. Changed documents are saved first (the
+        // background SolidWorks exports what's on disk). Returns the job's id.
+        private string AddJob(Session current, Request message, ExportSettings settings, DateTime? time, List<string> notes)
         {
-            var job = MakeJob(current, message, settings);
-            // Nobody's there to see the folder open at night.
-            job.Settings = job.Settings.Clean();
-            job.Settings.OpenFolder = false;
+            var job = MakeJob(current, message, settings, notes);
+            job.RunAt = time == null ? "now" : time.Value.ToString(RunAtFormat, CultureInfo.InvariantCulture);
+            if (time != null)
+            {
+                // Nobody may be there to see the folder open later.
+                job.Settings = job.Settings.Clean();
+                job.Settings.OpenFolder = false;
+            }
             Directory.CreateDirectory(OvernightFolder());
             string id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
-            File.WriteAllText(Path.Combine(OvernightFolder(), id + ".job.json"), Serializer().Serialize(job), new UTF8Encoding(false));
-            string time = OvernightTime();
+            while (File.Exists(JobFile(id)) || File.Exists(DoneFile(id))) { Thread.Sleep(2); id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture); }
+            File.WriteAllText(JobFile(id), Serializer().Serialize(job), new UTF8Encoding(false));
+            return id;
+        }
+
+        // The window's Export: now in the background (followed by the window), later at the chosen time, or now in
+        // the user's own SolidWorks when they've chosen that (a later export is always in the background).
+        private object ExportRequested(Session current, Request message, ExportSettings settings)
+        {
+            var time = ChosenTime(message.When, DateTime.Now);
+            if (time != null) return ExportLater(current, message, settings, time.Value);
+            if (settings.ExportInMySolidWorks)
+                return Export(current, message.Outputs, settings, Math.Max(1, Math.Min(100000, message.BuildQuantity)), message.Report);
+            return ExportNow(current, message, settings);
+        }
+
+        // Export now: saved, added to the list to run now, and started; the window is told how it goes (FollowJob).
+        private object ExportNow(Session current, Request message, ExportSettings settings)
+        {
+            var notes = new List<string>();
+            string id = AddJob(current, message, settings, null, notes);
+            StartBackground(false);
+            current.FollowingId = id;
+            FollowJob(current, id);
+            int files = (message.Outputs ?? new Output[0]).Length;
+            return new {
+                type = "queued", id, later = false,
+                message = String.Join(" ", notes.Concat(new[] { "Exporting " + Plural(files, "file") + " in the background. You can keep working in SolidWorks." })),
+                warning = (string)null
+            };
+        }
+
+        // Export later: saved, and added to the list for `time`, which Windows is asked to start then.
+        private object ExportLater(Session current, Request message, ExportSettings settings, DateTime time)
+        {
+            var notes = new List<string>();
+            string id = AddJob(current, message, settings, time, notes);
             string warning = null;
-            try { ScheduleOvernight(time); }
+            try { ScheduleExports(); }
             catch (Exception error)
             {
-                warning = "Windows didn't schedule the overnight run (" + error.Message + "). Open Overnight and choose Run now, or set the time again.";
+                warning = "Windows didn't schedule it (" + error.Message + "). Open Exports and choose Run now, or export again.";
             }
-            int waiting = QueuedJobs().Length;
+            int files = (message.Outputs ?? new Output[0]).Length;
             return new {
-                type = "queued",
-                message = Plural(job.Outputs.Length, "file") + " from " + job.Title + " added to the overnight exports" +
-                    (waiting > 1 ? " (" + waiting + " jobs waiting)" : "") + ". They start at " + SpokenTime(time) + ".",
+                type = "queued", id, later = true,
+                message = String.Join(" ", notes.Concat(new[] { Plural(files, "file") + " from " + current.DocumentTitle + " will export at " +
+                    SpokenWhen(time, DateTime.Now) + ", in the background. Exports shows what's waiting." })),
                 warning
             };
+        }
+
+        // Starts the background program: --now runs the jobs that are due, --all every waiting job. If one is
+        // already running, the new one waits its turn (and finds the jobs already done).
+        private static void StartBackground(bool everything)
+        {
+            string executable = WorkerPath();
+            Process.Start(new ProcessStartInfo(executable, everything ? "--all" : "--now") {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(executable)
+            });
+        }
+
+        // Tells the window how job `id` goes: its progress while it runs, then its answer. On a thread of its own,
+        // reading the list's files, until the job is done or the window closes.
+        private static void FollowJob(Session current, string id)
+        {
+            new Thread(() => {
+                var serializer = Serializer();
+                string last = null;
+                var started = Stopwatch.StartNew();
+                Action<object> push = message => {
+                    try { lock (current.InputLock) current.Input.WriteLine(serializer.Serialize(message)); } catch (Exception) { }
+                };
+                while (true)
+                {
+                    Thread.Sleep(1000);
+                    try { if (current.Process == null || current.Process.HasExited) return; } catch (Exception) { return; }
+                    if (File.Exists(DoneFile(id)))
+                    {
+                        OvernightResult result = null;
+                        for (int attempt = 0; attempt < 5 && result == null; attempt++)
+                        {
+                            try { result = serializer.Deserialize<OvernightResult>(File.ReadAllText(DoneFile(id))); }
+                            catch (Exception) { Thread.Sleep(300); }
+                        }
+                        object answer = null;
+                        try { if (result != null && result.Answer != null) answer = serializer.DeserializeObject(result.Answer); } catch (Exception) { }
+                        push(new { type = "finished", push = true, id,
+                            answer = answer ?? new { type = "error", message = result != null && result.Error != null
+                                ? "The export stopped: " + result.Error : "The export stopped before it finished; export.log says where." } });
+                        return;
+                    }
+                    if (!File.Exists(JobFile(id)))
+                    {
+                        Thread.Sleep(1500);   // just finished: the result is being written
+                        if (File.Exists(DoneFile(id))) continue;
+                        push(new { type = "finished", push = true, id, answer = new { type = "error", message = "The export was stopped before it started." } });
+                        return;
+                    }
+                    OvernightRunning running = null;
+                    try { if (File.Exists(OvernightRunningFile())) running = serializer.Deserialize<OvernightRunning>(File.ReadAllText(OvernightRunningFile())); }
+                    catch (Exception) { }
+                    object progress;
+                    if (running != null && running.Id == id)
+                        progress = new { type = "progress", push = true, id, done = running.Done, total = running.Total, text = running.Text };
+                    else if (!OvernightRunningNow() && started.Elapsed > TimeSpan.FromSeconds(60))
+                    {
+                        // Nothing is running it: the background program didn't start, or ended early.
+                        push(new { type = "finished", push = true, id, answer = new { type = "error",
+                            message = "The background export didn't start. It's still in the list: open Exports and choose Run now." } });
+                        return;
+                    }
+                    else progress = new { type = "progress", push = true, id, done = 0, total = 0,
+                        text = running != null ? "Waiting for the export before it (" + running.Title + ") to finish..." : "Starting the background export..." };
+                    string said = serializer.Serialize(progress);
+                    if (said != last) { push(progress); last = said; }
+                }
+            }) { IsBackground = true, Name = "Auto Export follower" }.Start();
+        }
+
+        // The window's Stop (from its reader thread): the job it follows stops after the file being written, or, if
+        // it hasn't started, leaves the list.
+        private static void StopFollowed(Session current)
+        {
+            string id = current.FollowingId;
+            if (String.IsNullOrEmpty(id)) return;
+            try
+            {
+                if (RunningJobId() == id) File.WriteAllText(StopFile(id), "stop");
+                else if (File.Exists(JobFile(id))) File.Delete(JobFile(id));
+            }
+            catch (Exception) { }
+        }
+
+        private static string RunningJobId()
+        {
+            if (!OvernightRunningNow()) return null;
+            try
+            {
+                var running = Serializer().Deserialize<OvernightRunning>(File.ReadAllText(OvernightRunningFile()));
+                return running == null ? null : running.Id;
+            }
+            catch (Exception) { return null; }
+        }
+
+        // A waiting job's RunAt: "now" or its time (RunTime reads it).
+        private static string RunAtOf(string file)
+        {
+            try
+            {
+                var job = Serializer().Deserialize<BackgroundJob>(File.ReadAllText(file));
+                return job == null ? "now" : job.RunAt;
+            }
+            catch (Exception) { return "now"; }
         }
 
         private object OvernightList(string message)
         {
             var serializer = Serializer();
             OvernightRunning running = null;
-            bool runningNow = OvernightRunningNow();
-            if (runningNow)
-            {
+            if (OvernightRunningNow() && File.Exists(OvernightRunningFile()))
                 try { running = serializer.Deserialize<OvernightRunning>(File.ReadAllText(OvernightRunningFile())); }
-                catch (Exception) { running = new OvernightRunning { Text = "Starting..." }; }
-            }
+                catch (Exception) { }
             var jobs = new List<object>();
             foreach (var file in QueuedJobs())
             {
@@ -179,107 +330,90 @@ namespace AutoExport
                     jobs.Add(new {
                         id, title = job.Title ?? Path.GetFileName(job.Document), document = job.Document,
                         files = job.Outputs == null ? 0 : job.Outputs.Length, queued = job.Queued,
+                        runAt = RunTime(job.RunAt) == null ? "now" : RunTime(job.RunAt).Value.ToString(RunAtFormat, CultureInfo.InvariantCulture),
                         running = running != null && running.Id == id
                     });
                 }
-                catch (Exception) { jobs.Add(new { id, title = Path.GetFileName(file), document = "", files = 0, queued = "", running = false }); }
+                catch (Exception) { jobs.Add(new { id, title = Path.GetFileName(file), document = "", files = 0, queued = "", runAt = "now", running = false }); }
             }
-            var done = new List<OvernightResult>();
+            var done = new List<object>();
             if (Directory.Exists(OvernightDoneFolder()))
                 foreach (var file in Directory.GetFiles(OvernightDoneFolder(), "*.json").OrderByDescending(file => file, StringComparer.OrdinalIgnoreCase).Take(20))
-                    try { done.Add(serializer.Deserialize<OvernightResult>(File.ReadAllText(file))); }
+                    try
+                    {
+                        var result = serializer.Deserialize<OvernightResult>(File.ReadAllText(file));
+                        // The window doesn't need each file's answer here.
+                        done.Add(new {
+                            result.Id, result.Title, result.Document, result.Files, result.Queued, result.Started, result.Finished,
+                            result.Ok, result.Written, result.Skipped, result.Failed, result.Message, result.Folder, result.Error, result.Failures
+                        });
+                    }
                     catch (Exception) { }
             return new {
-                type = "queue", message, time = OvernightTime(), scheduled = OvernightScheduled(), running, jobs, done
+                type = "queue", message, scheduled = OvernightScheduled(), running, jobs, done
             };
         }
 
+        // Removes a waiting job, or stops the running one after the file being written.
         private object RemoveQueued(string id)
         {
-            if (String.IsNullOrEmpty(id) || !Regex.IsMatch(id, "^[0-9-]+$")) throw new InvalidOperationException("That overnight job wasn't found.");
-            string file = Path.Combine(OvernightFolder(), id + ".job.json");
-            if (OvernightRunningNow())
+            if (String.IsNullOrEmpty(id) || !Regex.IsMatch(id, "^[0-9-]+$")) throw new InvalidOperationException("That export wasn't found.");
+            if (RunningJobId() == id)
             {
-                try
-                {
-                    var running = Serializer().Deserialize<OvernightRunning>(File.ReadAllText(OvernightRunningFile()));
-                    if (running != null && running.Id == id) throw new InvalidOperationException("That job is being exported now, so it can't be removed.");
-                }
-                catch (InvalidOperationException) { throw; }
-                catch (Exception) { }
+                File.WriteAllText(StopFile(id), "stop");
+                return OvernightList("Stopping after the file being written...");
             }
-            if (File.Exists(file)) File.Delete(file);
+            if (File.Exists(JobFile(id))) File.Delete(JobFile(id));
+            try { ScheduleExports(); } catch (Exception) { }
             return OvernightList("Removed.");
         }
 
-        private object SetOvernightTime(string time)
-        {
-            if (!ValidTime(time)) throw new InvalidOperationException("Choose a start time, such as 10:00 PM.");
-            time = NormalTime(time);
-            Directory.CreateDirectory(OvernightFolder());
-            File.WriteAllText(OvernightScheduleFile(), Serializer().Serialize(new OvernightSchedule { Time = time }), new UTF8Encoding(false));
-            ScheduleOvernight(time);
-            return OvernightList("Overnight exports start at " + SpokenTime(time) + " each night.");
-        }
-
-        // Starts the waiting jobs now, through the scheduled task (so they run apart from this SolidWorks); started
-        // directly if Windows won't.
+        // Run now (Exports page): every waiting job, the later ones included, starts now in the background.
         private object RunOvernightNow()
         {
-            if (OvernightRunningNow()) throw new InvalidOperationException("The overnight exports are already running.");
-            if (QueuedJobs().Length == 0) throw new InvalidOperationException("Nothing is waiting. Check files in the main window and click Tonight.");
-            int exit;
-            string said = "";
-            try
-            {
-                ScheduleOvernight(OvernightTime());
-                said = Schtasks("/Run /TN \"" + OvernightTaskName + "\"", out exit);
-            }
-            catch (Exception error) { exit = -1; said = error.Message; }
-            if (exit != 0)
-            {
-                ExportLog.Note("Windows didn't start the overnight task (" + said + "); starting it directly.");
-                string executable = WorkerPath();
-                Process.Start(new ProcessStartInfo(executable, "--overnight") {
-                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(executable)
-                });
-            }
+            if (QueuedJobs().Length == 0) throw new InvalidOperationException("Nothing is waiting. Check files in the main window and click Export.");
+            StartBackground(true);
             return OvernightList("Started. SolidWorks takes a minute or two to start in the background.");
         }
 
-        // Creates (or updates) the scheduled task: daily at `time`, as this user while signed in, waking the computer.
-        private static void ScheduleOvernight(string time)
+        // Sets the scheduled task's triggers to the waiting jobs' times (one each, as this user while signed in,
+        // waking the computer); with none waiting, removes it. The earlier daily task goes too.
+        private static void ScheduleExports()
         {
+            int exit;
+            Schtasks("/Delete /TN \"" + OldOvernightTaskName + "\" /F", out exit);
+            var times = QueuedJobs().Select(file => RunTime(RunAtOf(file))).Where(time => time != null)
+                .Select(time => time.Value).Where(time => time > DateTime.Now).Distinct().OrderBy(time => time).Take(48).ToList();
+            if (times.Count == 0)
+            {
+                if (OvernightScheduled()) Schtasks("/Delete /TN \"" + OvernightTaskName + "\" /F", out exit);
+                return;
+            }
             string worker = WorkerPath();
-            var parts = NormalTime(time).Split(':');
-            var next = DateTime.Today.AddHours(Int32.Parse(parts[0], CultureInfo.InvariantCulture)).AddMinutes(Int32.Parse(parts[1], CultureInfo.InvariantCulture));
-            if (next <= DateTime.Now) next = next.AddDays(1);
             string user = System.Environment.UserDomainName + "\\" + System.Environment.UserName;
-            string xml = TaskXml(worker, next, user);
             Directory.CreateDirectory(OvernightFolder());
             string xmlFile = Path.Combine(OvernightFolder(), "task.xml");
-            File.WriteAllText(xmlFile, xml, Encoding.Unicode);
-            int exit;
+            File.WriteAllText(xmlFile, TaskXml(worker, times, user), Encoding.Unicode);
             string said = Schtasks("/Create /TN \"" + OvernightTaskName + "\" /XML \"" + xmlFile + "\" /F", out exit);
             try { File.Delete(xmlFile); } catch (Exception) { }
             if (exit != 0) throw new InvalidOperationException(said.Length > 0 ? said : "schtasks ended with " + exit);
         }
 
-        internal static string TaskXml(string worker, DateTime start, string user)
+        internal static string TaskXml(string worker, IEnumerable<DateTime> times, string user)
         {
             Func<string, string> escape = text => System.Security.SecurityElement.Escape(text);
             return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
                 "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
-                "  <RegistrationInfo><Description>Auto Export: runs the exports added with Tonight, in a SolidWorks of its own, out of sight.</Description></RegistrationInfo>\r\n" +
-                "  <Triggers><CalendarTrigger><StartBoundary>" + start.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) +
-                "</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers>\r\n" +
+                "  <RegistrationInfo><Description>Auto Export: runs the exports set for later, in a SolidWorks of its own, out of sight.</Description></RegistrationInfo>\r\n" +
+                "  <Triggers>" + String.Concat(times.Select(time => "<TimeTrigger><StartBoundary>" +
+                    time.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) + "</StartBoundary><Enabled>true</Enabled></TimeTrigger>")) + "</Triggers>\r\n" +
                 "  <Principals><Principal id=\"Author\"><UserId>" + escape(user) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n" +
-                "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
-                "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable>" +
+                "  <Settings><MultipleInstancesPolicy>Queue</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+                "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>" +
                 "<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>" +
                 "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle>" +
                 "<WakeToRun>true</WakeToRun><ExecutionTimeLimit>PT14H</ExecutionTimeLimit><Priority>7</Priority></Settings>\r\n" +
-                "  <Actions Context=\"Author\"><Exec><Command>" + escape(worker) + "</Command><Arguments>--overnight</Arguments><WorkingDirectory>" +
+                "  <Actions Context=\"Author\"><Exec><Command>" + escape(worker) + "</Command><Arguments>--due</Arguments><WorkingDirectory>" +
                 escape(Path.GetDirectoryName(worker)) + "</WorkingDirectory></Exec></Actions>\r\n" +
                 "</Task>\r\n";
         }
@@ -315,25 +449,46 @@ namespace AutoExport
         // In the background program (AutoExport.Worker.exe --overnight)
         // ---------------------------------------------------------------------------------------------------------
 
-        public static int RunOvernight()
+        // The background program's work (AutoExport.Worker.exe --now / --due, or --all for Run now): runs the waiting
+        // jobs, oldest first: the ones due (to run now, or their time has come), or with `everything` all of them.
+        // Waits its turn if another is running. Keeps its SolidWorks for KeepWarm after the last job, taking any job
+        // that falls due in that time.
+        public static int RunQueue(bool everything)
         {
-            bool mine;
-            using (var mutex = new Mutex(true, OvernightMutex, out mine))
+            using (var mutex = new Mutex(false, OvernightMutex))
             {
-                if (!mine) return 3;   // already running
+                try { mutex.WaitOne(); }
+                catch (AbandonedMutexException) { }   // a background program that ended without letting go: its turn is over
                 try
                 {
                     // SolidWorks turns calls away while it's busy; the filter has them tried again (Background.cs).
                     try { IOleMessageFilter previous; CoRegisterMessageFilter(new RetryFilter(), out previous); }
                     catch (Exception) { }
+                    var addIn = new AddIn();
+                    var over = new ManualResetEvent(false);
+                    addIn.WatchBackgroundSolidWorks(over);
                     var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    // Jobs added while it runs are picked up too.
-                    while (true)
+                    var idle = Stopwatch.StartNew();
+                    try
                     {
-                        string next = QueuedJobs().FirstOrDefault(file => !tried.Contains(file));
-                        if (next == null) break;
-                        tried.Add(next);
-                        RunOvernightJob(next);
+                        while (true)
+                        {
+                            string next = QueuedJobs().FirstOrDefault(file => !tried.Contains(file) && (everything || Due(file)));
+                            if (next != null)
+                            {
+                                tried.Add(next);
+                                addIn.RunQueuedJob(next);
+                                idle.Restart();
+                                continue;
+                            }
+                            if (addIn.backgroundSolidWorks == null || idle.Elapsed > KeepWarm) break;
+                            Thread.Sleep(2000);
+                        }
+                    }
+                    finally
+                    {
+                        addIn.CloseBackgroundSolidWorks();
+                        over.Set();
                     }
                 }
                 finally
@@ -345,7 +500,7 @@ namespace AutoExport
             return 0;
         }
 
-        private static void RunOvernightJob(string file)
+        private void RunQueuedJob(string file)
         {
             var serializer = Serializer();
             string id = JobId(file);
@@ -353,7 +508,7 @@ namespace AutoExport
             var running = new OvernightRunning { Id = id, Title = result.Title, Text = "Starting...", Since = result.Started };
             var lastWritten = Stopwatch.StartNew();
             Action<bool> writeRunning = always => {
-                if (!always && lastWritten.Elapsed < TimeSpan.FromSeconds(2)) return;
+                if (!always && lastWritten.Elapsed < TimeSpan.FromMilliseconds(750)) return;
                 try { File.WriteAllText(OvernightRunningFile(), serializer.Serialize(running), new UTF8Encoding(false)); } catch (Exception) { }
                 lastWritten.Restart();
             };
@@ -365,27 +520,29 @@ namespace AutoExport
                 result.Files = running.Total = job.Outputs == null ? 0 : job.Outputs.Length;
                 result.Queued = job.Queued;
                 writeRunning(true);
-                // The export's progress, which the window would have shown, kept for the Overnight page instead.
-                var output = new StreamWriter(new LineStream(line => {
+                // The export's progress, kept for the window and the Exports page.
+                Action<object> say = message => {
                     try
                     {
-                        var said = serializer.Deserialize<Dictionary<string, object>>(line);
+                        var said = serializer.Deserialize<Dictionary<string, object>>(serializer.Serialize(message));
                         object value;
                         if (said == null || !said.TryGetValue("type", out value) || (value as string) != "progress") return;
                         if (said.TryGetValue("done", out value) && value is int) running.Done = (int)value;
-                        if (said.TryGetValue("total", out value) && value is int) running.Total = (int)value;
+                        if (said.TryGetValue("total", out value) && value is int && (int)value > 0) running.Total = (int)value;
                         if (said.TryGetValue("text", out value) && value is string && ((string)value).Length > 0) running.Text = (string)value;
+                        else if (said.TryGetValue("file", out value) && value is string)
+                            running.Text = "Exported " + running.Done + " of " + running.Total + ": " + Path.GetFileName((string)value);
                         writeRunning(false);
                     }
                     catch (Exception) { }
-                }), new UTF8Encoding(false)) { AutoFlush = true };
-                Action<object> say = message => { try { output.WriteLine(serializer.Serialize(message)); } catch (Exception) { } };
-                string answer = new AddIn().RunJob(job, output, say, false);
+                };
+                string answer = RunJob(job, StopFile(id), say);
+                result.Answer = answer;
                 ReadAnswer(answer, result);
             }
             catch (Exception error)
             {
-                ExportLog.Note("The overnight export of " + result.Title + " stopped: " + error);
+                ExportLog.Note("The export of " + result.Title + " stopped: " + error);
                 result.Ok = false;
                 result.Error = error.Message;
             }
@@ -393,12 +550,14 @@ namespace AutoExport
             try
             {
                 Directory.CreateDirectory(OvernightDoneFolder());
-                File.WriteAllText(Path.Combine(OvernightDoneFolder(), id + ".json"), serializer.Serialize(result), new UTF8Encoding(false));
+                File.WriteAllText(DoneFile(id), serializer.Serialize(result), new UTF8Encoding(false));
                 foreach (var old in Directory.GetFiles(OvernightDoneFolder(), "*.json").OrderByDescending(name => name, StringComparer.OrdinalIgnoreCase).Skip(OvernightResultsKept))
                     try { File.Delete(old); } catch (Exception) { }
             }
-            catch (Exception error) { ExportLog.Note("The overnight result couldn't be written: " + error.Message); }
-            try { File.Delete(file); } catch (Exception error) { ExportLog.Note("The overnight job " + file + " couldn't be removed: " + error.Message); }
+            catch (Exception error) { ExportLog.Note("The export's result couldn't be written: " + error.Message); }
+            try { File.Delete(file); } catch (Exception error) { ExportLog.Note("The job " + file + " couldn't be removed: " + error.Message); }
+            try { File.Delete(StopFile(id)); } catch (Exception) { }
+            try { File.Delete(OvernightRunningFile()); } catch (Exception) { }
         }
 
         // What an export's answer (Summarize) says, into an overnight result.

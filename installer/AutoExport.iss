@@ -74,7 +74,8 @@ Filename: "{sys}\reg.exe"; Parameters: "add ""HKCU\Software\SolidWorks\AddInsSta
 Filename: "{#GuideUrl}"; Description: "Open the user guide"; Flags: postinstall shellexec skipifsilent unchecked nowait
 
 [UninstallRun]
-; The overnight exports' scheduled task (created by the add-in the first time Tonight is used), if there is one.
+; The scheduled task for exports set for later (created by the add-in), and the earlier version's Tonight task.
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export scheduled"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteScheduledTask"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export overnight"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteOvernightTask"
 
 [Messages]

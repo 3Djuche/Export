@@ -227,8 +227,8 @@ namespace AutoExport
             // Writes to the window come from SolidWorks' main thread and, during a background export, from the thread
             // reading the background program (Background.cs); one at a time.
             public readonly object InputLock = new object();
-            // The background export program while it runs (Background.cs).
-            public Process Worker;
+            // The export this window started in the background, which its Stop stops (Overnight.cs).
+            public string FollowingId;
             // A background export runs its files in parts, each in its own Export call: progress counts on from
             // ProgressOffset out of ProgressTotal, and the last call's results are kept in LastResults.
             public int ProgressOffset;
@@ -356,7 +356,7 @@ namespace AutoExport
                         if (IsCancelRequest(line))
                         {
                             current.Cancel = true;
-                            StopWorker(current);
+                            StopFollowed(current);
                             continue;
                         }
                         var text = line;
@@ -602,9 +602,9 @@ namespace AutoExport
             public string Path { get; set; }
             public bool Subfolders { get; set; }
             public string[][] Report { get; set; }
-            // Overnight (Overnight.cs): a waiting job's id, and the start time ("22:00").
+            // Export: when to run it ("now", or a local time such as "2026-12-03T17:00:00"); Exports page: a job's id.
+            public string When { get; set; }
             public string Id { get; set; }
-            public string Time { get; set; }
         }
 
         // One file to write: a 3D export of a row ("model") or one flat pattern of it ("flat", with its cut-list item).
@@ -707,23 +707,15 @@ namespace AutoExport
                             : BodyPreview(current, message.RowKey, message.Item));
                         return;
                     case "export":
-                        Reply(current, Export(current, message.Outputs, settings, Math.Max(1, Math.Min(100000, message.BuildQuantity)), message.Report));
-                        return;
-                    case "exportBackground":
-                        // Answered by the background program when it's done (Background.cs); SolidWorks is free meanwhile.
-                        ExportInBackground(current, message, settings);
-                        return;
-                    case "queueExport":
-                        Reply(current, QueueExport(current, message, settings));
+                        // Now or later, in a SolidWorks of its own, out of sight (Overnight.cs, Background.cs), or now in
+                        // the user's own SolidWorks when they've chosen that.
+                        Reply(current, ExportRequested(current, message, settings));
                         return;
                     case "queueList":
                         Reply(current, OvernightList(null));
                         return;
                     case "queueRemove":
                         Reply(current, RemoveQueued(message.Id));
-                        return;
-                    case "queueSchedule":
-                        Reply(current, SetOvernightTime(message.Time));
                         return;
                     case "queueRunNow":
                         Reply(current, RunOvernightNow());
@@ -747,7 +739,7 @@ namespace AutoExport
 
         private static bool SavesSettings(string action)
         {
-            return action == "save" || action == "export" || action == "exportBackground" || action == "queueExport" || action == "presets";
+            return action == "save" || action == "export" || action == "presets";
         }
 
         // Asks for the export folder with Windows' own folder picker (the Explorer-style one, with the address bar,
@@ -3245,6 +3237,8 @@ namespace AutoExport
             public Dictionary<string, string> FormatFolders { get; set; }
             // The window stays on top of other windows (SolidWorks included).
             public bool KeepOnTop { get; set; }
+            // Export in the user's own SolidWorks instead of one of its own in the background (off: the background).
+            public bool ExportInMySolidWorks { get; set; }
             public string Theme { get; set; }
             public string Font { get; set; }
             // The body viewer, as in Auto Cut List: "wireframe", "shaded" or "edges", and its lighting options.
@@ -3312,7 +3306,7 @@ namespace AutoExport
                     BendNotes = BendNotes,
                     BendNoteHeight = BendNoteHeight >= 0.5 && BendNoteHeight <= 50 ? BendNoteHeight : defaults.BendNoteHeight,
                     BendNoteFormat = Text(BendNoteFormat, defaults.BendNoteFormat),
-                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, PlateFlats = PlateFlats,
+                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks, PlateFlats = PlateFlats,
                     LibraryFolders = (LibraryFolders ?? new List<string>())
                         .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)
                         .Select(folder => folder.Trim().TrimEnd('\\', '/'))
