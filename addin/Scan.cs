@@ -106,6 +106,7 @@ namespace AutoExport
             if (document is IAssemblyDoc) rows = ScanAssembly(current, document, settings, out resolved);
             else rows = ScanPart(current, document, settings);
             foreach (var row in rows) current.Rows[row.Key] = row;
+            if (current.ScanProgress != null) current.ScanProgress("Read " + Plural(rows.Count, "row") + "; looking for their drawings...");
             var drawings = FindDrawings(rows, settings.FindOtherDrawings);
             foreach (var drawing in drawings) current.Drawings[drawing.Key] = drawing;
 
@@ -243,11 +244,15 @@ namespace AutoExport
             // Each component's name to the key of the nearest listed assembly at or above it.
             var assemblyOf = new Dictionary<string, string>();
             // Parents come before their children, so a component can check whether something above it was skipped.
+            int reached = 0;
             foreach (var item in components)
             {
                 var component = item as IComponent2;
+                reached++;
                 if (component == null) continue;
                 string name = SafeName(component);
+                if (current.ScanProgress != null)
+                    current.ScanProgress("Reading " + current.DocumentTitle + ": component " + reached + " of " + components.Length + " (" + name + ")...");
                 var parent = SafeParent(component);
                 string parentName = parent == null ? "" : SafeName(parent);
                 if (parentName.Length > 0 && skipped.Contains(parentName)) { skipped.Add(name); continue; }

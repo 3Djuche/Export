@@ -127,11 +127,18 @@ namespace AutoExport
         // In the background SolidWorks, a call that failed inside SolidWorks (RPC_E_SERVERFAULT) or lost it
         // (disconnected, unavailable, call failed) leaves the part, or SolidWorks, unusable: true, and noted, when
         // `message` says so.
+        // A message (an exception's) that says SolidWorks failed inside or lost its connection: server fault,
+        // disconnected, server unavailable, call failed, or interface unknown.
+        internal static bool SolidWorksGone(string message)
+        {
+            if (String.IsNullOrEmpty(message)) return false;
+            var faults = new[] { "0x80010105", "0x80010108", "0x800706BA", "0x800706BE", "0x800706B5" };
+            return faults.Any(code => message.IndexOf(code, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
         private static bool NoteFault(Session current, string message)
         {
-            if (!current.StopIfDocumentCloses || current.SolidWorksFaulted || String.IsNullOrEmpty(message)) return false;
-            var faults = new[] { "0x80010105", "0x80010108", "0x800706BA", "0x800706BE" };
-            if (!faults.Any(code => message.IndexOf(code, StringComparison.OrdinalIgnoreCase) >= 0)) return false;
+            if (!current.StopIfDocumentCloses || current.SolidWorksFaulted || !SolidWorksGone(message)) return false;
             current.SolidWorksFaulted = true;
             ExportLog.Note("  SolidWorks failed inside (" + message + "); stopping here, so what's left is exported in a fresh SolidWorks.");
             return true;

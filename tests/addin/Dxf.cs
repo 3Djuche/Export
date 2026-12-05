@@ -304,4 +304,58 @@ static partial class AddInTests
         Equal("UP", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 1, Double.NaN, Double.NaN, ""), true }));
         Equal("90\u00B0 R0.030", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 0, 90, 0.03 * Inch, ""), true }));
     }
+
+    static void DescribesBends()
+    {
+        var infoType = Nested("BendInfo");
+        var listType = typeof(List<>).MakeGenericType(infoType);
+        var infos = (System.Collections.IList)Activator.CreateInstance(listType);
+        foreach (var bend in new[] { new[] { 90.0, 0.000762 }, new[] { 90.0, 0.000762 }, new[] { 45.0, 0.001524 }, new[] { 90.0, Double.NaN } })
+        {
+            var info = Activator.CreateInstance(infoType, true);
+            SetField(info, "Angle", bend[0]);
+            SetField(info, "Radius", bend[1]);
+            infos.Add(info);
+        }
+        Equal("90° R0.03 x2, 45° R0.06, 90° R?", Call("Describe", infos));
+    }
+
+    static void PlacesLinesByBendAxis()
+    {
+        var infoType = Nested("BendInfo");
+        var listType = typeof(List<>).MakeGenericType(infoType);
+        // A bend (folded) with its round faces along y: inner radius 1/8" around x 0, z 1/8", 11 GA thick, 0.25 m long.
+        Func<string, double, double, double, object> bend = (name, angle, x, z) => {
+            var info = Activator.CreateInstance(infoType, true);
+            SetField(info, "Name", name); SetField(info, "Angle", angle); SetField(info, "Radius", 0.003175);
+            SetField(info, "Axes", new List<double[]> { new[] { x, 0, z, 0, 1, 0, 0.003175 }, new[] { x, 0, z, 0, 1, 0, 0.006213 } });
+            SetField(info, "Boxes", new List<double[]> { new[] { x, 0, z - 0.006213, x + 0.006213, 0.25, z + 0.006213 } });
+            return info;
+        };
+        Func<object[], System.Collections.IList> listOf = items => {
+            var list = (System.Collections.IList)Activator.CreateInstance(listType);
+            foreach (var item in items) list.Add(item);
+            return list;
+        };
+        Func<List<double[]>, System.Collections.IList, string> place = (given, bends) => {
+            var arguments = new object[] { given, bends, null };
+            var placed = (int[])Method(main, "PlaceLines", 3).Invoke(null, arguments);
+            return String.Join(",", placed) + " (" + arguments[2] + ")";
+        };
+        // A side frame: the 90° bend beside the fixed face; the 30° lip bend, flattened 3" further out, isn't where it was.
+        var frame = listOf(new[] { bend("EdgeBend3", 90, 0, 0.003175), bend("EdgeBend4", 30, 0.05, 0.08) });
+        var lines = new List<double[]> {
+            new[] { -0.0762, 0, 0, -0.0762, 0.25, 0 },     // the lip's line, out in the flat
+            new[] { -0.0037, 0.25, 0, -0.0037, 0, 0 } };   // beside the 90° bend's axis (either way round)
+        Equal("1,0 (1 of 2 by axis, 1 as the bend left)", place(lines, frame));
+        // Neither line near a bend: nothing is guessed.
+        Equal("-1,-1 (0 of 2 by axis, 2 not told)", place(new List<double[]> { lines[0], new[] { -0.2, 0, 0, -0.2, 0.25, 0 } }, frame));
+        // A line across the axis, not along it: not that bend.
+        Equal("-1,-1 (0 of 2 by axis, 2 not told)", place(new List<double[]> { lines[0], new[] { -0.0037, 0.1, 0, 0.1, 0.1, 0 } }, frame));
+        // Three lines, two bends: the two left aren't one bend's, so they're left.
+        Equal("-1,0,-1 (1 of 3 by axis, 2 not told)",
+            place(new List<double[]> { lines[0], lines[1], new[] { -0.3, 0, 0, -0.3, 0.25, 0 } }, frame));
+        // A line that can't be placed in the part (null) stays unknown.
+        Equal("-1,0 (1 of 2 by axis, 1 not told)", place(new List<double[]> { null, lines[1] }, listOf(new[] { bend("A", 90, 0, 0.003175), bend("B", 30, 0.05, 0.08), bend("C", 45, 0.2, 0.2) })));
+    }
 }

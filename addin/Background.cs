@@ -165,14 +165,24 @@ namespace AutoExport
                 doing = text;
                 lock (current.InputLock) { say(new { type = "progress", push = true, done = results.Count(result => result != null), total = outputs.Length, text }); lastSaid.Restart(); }
             };
+            // Stop: once asked for, it holds (Export clears Cancel when it starts, so Cancel alone was lost when Stop came
+            // while SolidWorks was still opening the assembly, and one more part was exported).
+            bool stopAsked = false;
+            // A scan's progress goes to the window (not the log), at most once a second.
+            current.ScanProgress = text => {
+                if (lastSaid.Elapsed < TimeSpan.FromSeconds(1)) return;
+                doing = text;
+                lock (current.InputLock) { say(new { type = "progress", push = true, done = results.Count(result => result != null), total = outputs.Length, text }); lastSaid.Restart(); }
+            };
             new Thread(() => {
                 while (!over.WaitOne(1000))
                 {
-                    if (stopFile != null && !current.Cancel && File.Exists(stopFile))
+                    if (stopFile != null && !stopAsked && File.Exists(stopFile))
                     {
-                        ExportLog.Note("Stop asked for; stopping after the file being written.");
-                        current.Cancel = true;
+                        stopAsked = true;
+                        status("Stopping as soon as SolidWorks finishes what it's doing (opening or writing a file can't be cut short)...");
                     }
+                    if (stopAsked) current.Cancel = true;
                     if (doing == null || lastSaid.Elapsed < TimeSpan.FromSeconds(10)) continue;
                     lock (current.InputLock) { say(new { type = "progress", push = true, done = results.Count(result => result != null), total = outputs.Length, text = doing }); lastSaid.Restart(); }
                 }
@@ -207,10 +217,12 @@ namespace AutoExport
             backgroundSolidWorks = solidWorks;
             bool scanned = false;
             int starts = 0;
+            // Set when the job stopped on an error partway (said with the answer).
+            string stopped = null;
             jobRunning = true;
             try
             {
-                while (pending.Count > 0 && !current.Cancel)
+                while (pending.Count > 0 && !stopAsked)
                 {
                     if (solidWorks == null || solidWorks.HasExited)
                     {
@@ -220,13 +232,27 @@ namespace AutoExport
                         solidWorks = backgroundSolidWorks = StartSolidWorks(job.SolidWorks);
                         backgroundParts = 0;
                         scanned = false;
+                        // A moment to settle: a fresh SolidWorks once refused its first call ("the interface is unknown").
+                        Thread.Sleep(3000);
                     }
                     if (!scanned)
                     {
-                        status("Opening " + Path.GetFileName(job.Document) + " and reading it, as the window did...");
-                        OpenAndScan(current, job, settings);
+                        status("Opening " + Path.GetFileName(job.Document) + " (a big assembly can take a few minutes)...");
+                        try { OpenAndScan(current, job, settings); }
+                        catch (COMException error)
+                        {
+                            // A SolidWorks that lost its connection (a fresh one once answered "the interface is
+                            // unknown" a moment after starting) is started again, as after a crash.
+                            if (!SolidWorksGone(error.Message)) throw;
+                            ExportLog.Note("SolidWorks couldn't open " + Path.GetFileName(job.Document) + " (" + error.Message + "); starting it again.");
+                            CloseSolidWorks(solidWorks, false);
+                            solidWorks = backgroundSolidWorks = null;
+                            Thread.Sleep(3000);
+                            continue;
+                        }
                         backgroundDocument = job.Document;
                         scanned = true;
+                        if (stopAsked) break;
                     }
 
                     // The next few parts' files (each part's files together, as the add-in exports them).
@@ -263,6 +289,7 @@ namespace AutoExport
                     partSettings.ExportZip = false;
                     partSettings.OpenFolder = false;
                     current.SolidWorksFaulted = false;
+                    if (stopAsked) break;
                     try { Export(current, chunk.Select(index => outputs[index]).ToArray(), partSettings, job.Build, null); }
                     catch (Exception error) { ExportLog.Note("The export stopped: " + error.Message); }
                     backgroundParts += rowsInChunk.Count;
@@ -281,7 +308,7 @@ namespace AutoExport
                         int index = chunk[k];
                         var result = partResults[k];
                         string state = result == null ? null : (string)result["status"];
-                        if (state == "ok" || state == "skipped" || (state == "failed" && !crashed))
+                        if (state == "ok" || state == "skipped" || state == "canceled" || (state == "failed" && !crashed))
                         {
                             results[index] = result;
                             pending.Remove(index);
@@ -304,7 +331,7 @@ namespace AutoExport
                         CloseSolidWorks(solidWorks, emptied || faulted);
                         solidWorks = backgroundSolidWorks = null;
                     }
-                    else if (pending.Count > 0 && !current.Cancel && backgroundParts >= PartsPerSolidWorks)
+                    else if (pending.Count > 0 && !stopAsked && backgroundParts >= PartsPerSolidWorks)
                     {
                         // A fresh SolidWorks for the next parts.
                         status("Starting a fresh SolidWorks for the next parts...");
@@ -313,12 +340,16 @@ namespace AutoExport
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                // A SolidWorks left in doubt isn't kept.
+                // A SolidWorks left in doubt isn't kept. What was done is kept, and the files not done are failed with
+                // why, so Retry failed takes just those.
+                ExportLog.Note("The export stopped: " + error);
                 if (solidWorks != null) CloseSolidWorks(solidWorks, !solidWorks.HasExited);
                 backgroundSolidWorks = null;
-                throw;
+                foreach (int index in pending)
+                    if (results[index] == null) results[index] = Result("failed", outputs[index].File, "The export stopped before this file: " + error.Message);
+                stopped = "The export stopped partway: " + error.Message;
             }
             finally
             {
@@ -326,8 +357,13 @@ namespace AutoExport
                 over.Set();
             }
 
+            // Files not reached because of Stop are said to be canceled (so Retry failed offers them).
+            if (stopAsked)
+                foreach (int index in pending)
+                    if (results[index] == null) results[index] = Result("canceled", outputs[index].File, "Stopped before this file.");
             // The report and zip, and the answer, over every file.
             current.Warnings.Clear();
+            if (stopped != null) current.Warnings.Add(stopped);
             var answer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds);
             string json = Serializer().Serialize(answer);
             // Any warning goes last, so the answer still starts with its type.

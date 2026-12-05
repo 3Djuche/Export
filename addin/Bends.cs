@@ -25,10 +25,15 @@ namespace AutoExport
         // back. `problem` says what couldn't be read.
         //
         // The angle and radius come from the bend features under the flat pattern or, when those give nothing (as in
-        // multibody parts), from the bend features of the features that made the bends (PartBends). When every bend of
-        // the body is alike, every line gets that angle and radius; otherwise each line goes to the bend whose faces
-        // hold it. (Reading each bend's own lines, FlatPatternSketchSegments and AccessSelections, gave nothing usable
-        // on real parts and rolled the part back per bend, so it isn't done.)
+        // multibody parts), from the bend features of the features that made the bends (PartBends), read while the part
+        // is still folded: flattened, those have no faces, so their bodies can't be told and a body would get every
+        // bend in the part. When every bend of the body is alike, every line gets that angle and radius; otherwise each
+        // line goes to the bend whose faces (flattened) hold it, with the flat pattern's own bend features, or, with the
+        // part's (folded) bends, to the bend whose axis it runs along and lies beside (PlaceLines). Lines that can't be
+        // told keep their direction only rather than risk a wrong note. A body whose
+        // Bend-Lines sketch has no lines has no bends: no notes, and nothing to say. (Reading each bend's own lines,
+        // FlatPatternSketchSegments and AccessSelections, gave nothing usable on real parts and rolled the part back
+        // per bend, so it isn't done.)
         private static List<BendLine> ReadBends(IModelDoc2 model, IFeature flatPattern, bool angles, out string problem)
         {
             problem = null;
@@ -36,6 +41,16 @@ namespace AutoExport
             if (flatPattern == null) { problem = "No bend notes: the part has no flat pattern."; return bends; }
             bool suppressed = false;
             try { suppressed = flatPattern.IsSuppressed(); } catch (COMException) { }
+            // The part's own bends, while it's folded (see above); used if the flat pattern's bend features give no angles.
+            List<BendInfo> folded = null;
+            string partNote = null;
+            if (angles)
+                try
+                {
+                    ExportLog.Note("    reading the part's bends" + (suppressed ? " (folded)" : ""));
+                    folded = PartBends(model, flatPattern, out partNote);
+                }
+                catch (Exception error) { ExportLog.Note("    the part's bends couldn't be read: " + error.Message); }
             try
             {
                 ExportLog.Note("    flat pattern " + (suppressed ? "suppressed; unsuppressing it" : "already unsuppressed"));
@@ -56,11 +71,11 @@ namespace AutoExport
                     if (Double.IsNaN(angle) && Double.IsNaN(radius)) continue;
                     infos.Add(new BendInfo { Name = sub.Name ?? "", Angle = Degrees(angle), Radius = radius, Feature = sub });
                 }
-                string partNote = null;
+                bool fromPart = false;
                 if (angles && !infos.Any(info => !Double.IsNaN(info.Angle) && !Double.IsNaN(info.Radius)))
                 {
-                    ExportLog.Note("    reading the part's bends");
-                    infos = PartBends(model, flatPattern, out partNote);
+                    infos = folded ?? new List<BendInfo>();
+                    fromPart = true;
                 }
                 ExportLog.Note("    " + infos.Count + " bends with angles; reading the bend-lines sketch");
 
@@ -69,6 +84,8 @@ namespace AutoExport
                     ? infos[0] : null;
                 List<double[]> boxes = null;
                 int unknown = 0;
+                // Each bend line's ends in the part (or null), for placing it by the folded bends' axes.
+                var inPart = new List<double[]>();
                 for (var sub = flatPattern.GetFirstSubFeature() as IFeature; sub != null; sub = sub.GetNextSubFeature() as IFeature)
                 {
                     if (sub.GetTypeName2() != "ProfileFeature" || !(sub.Name ?? "").StartsWith("Bend-Lines", StringComparison.OrdinalIgnoreCase)) continue;
@@ -81,7 +98,7 @@ namespace AutoExport
                         var bend = BendFrom(line, sub.Name + "#" + (++number));
                         if (bend == null) continue;
                         if (alike != null) { bend.Angle = alike.Angle; bend.Radius = alike.Radius; }
-                        else if (infos.Count > 0)
+                        else if (infos.Count > 0 && !fromPart)
                         {
                             // Where the line lies in the flattened part: inside the faces of one bend.
                             if (boxes == null) boxes = infos.Select(info => Union(info.Feature == null ? info.Boxes : BendBoxes(info.Feature))).ToList();
@@ -92,12 +109,32 @@ namespace AutoExport
                         }
                         else unknown++;
                         bends.Add(bend);
+                        if (alike == null && fromPart)
+                        {
+                            var start = ToModel(sketch, bend.X1, bend.Y1);
+                            var end = ToModel(sketch, bend.X2, bend.Y2);
+                            inPart.Add(start == null || end == null ? null : new[] { start[0], start[1], start[2], end[0], end[1], end[2] });
+                        }
                     }
                 }
-                if (bends.Count == 0) problem = "No bend notes: SolidWorks didn't report this flat pattern's bend lines.";
+                // The part's bends that differ: each line goes to the bend it lies along (see PlaceLines).
+                if (unknown > 0 && angles && fromPart && alike == null && readable && inPart.Count == bends.Count)
+                {
+                    ExportLog.Note("    the bends' round faces (folded): " + String.Join(", ", infos.Select(info => info.Name + " " + info.Axes.Count)) +
+                        "; lines found in the part: " + inPart.Count(line => line != null) + " of " + inPart.Count);
+                    string how;
+                    var placed = PlaceLines(inPart, infos, out how);
+                    for (int i = 0; i < bends.Count; i++)
+                        if (placed[i] >= 0) { bends[i].Angle = infos[placed[i]].Angle; bends[i].Radius = infos[placed[i]].Radius; bends[i].Bend = infos[placed[i]].Name; }
+                    unknown = bends.Count(bend => Double.IsNaN(bend.Angle));
+                    ExportLog.Note("    bend lines placed by the bends' axes: " + how);
+                }
+                if (bends.Count == 0) ExportLog.Note("    no bend lines in the flat pattern: the body has no bends");
                 else if (unknown > 0 && angles)
                 {
                     string why = infos.Count == 0 ? "SolidWorks gave no bend's angle and radius" + (partNote == null ? "" : " (" + partNote + ")")
+                        : fromPart ? "this body's " + infos.Count + " bends differ in angle or radius (" + Describe(infos) + "), and " +
+                          (MathUtility == null ? "SolidWorks' math tools weren't available" : "not every line lies along one of them") + " to tell which bend each line is"
                         : "this body's " + infos.Count + " bends differ in angle or radius, and " +
                           (MathUtility == null ? "SolidWorks' math tools weren't available" :
                            boxes != null && boxes.All(box => box == null) ? "SolidWorks gave no faces for them" : "their lines didn't fall inside one bend's faces") +
@@ -125,6 +162,14 @@ namespace AutoExport
             return bends;
         }
 
+        // "90° R0.030 x2, 45° R0.030" for messages and the log (radius in meters as SolidWorks gives it, shown in inches).
+        private static string Describe(IEnumerable<BendInfo> infos)
+        {
+            return String.Join(", ", infos.GroupBy(info => Math.Round(info.Angle, 1).ToString(CultureInfo.InvariantCulture) + "° R" +
+                    (Double.IsNaN(info.Radius) ? "?" : (info.Radius / 0.0254).ToString("0.###", CultureInfo.InvariantCulture)))
+                .Select(group => group.Key + (group.Count() > 1 ? " x" + group.Count() : "")));
+        }
+
         // SolidWorks reports angles in radians.
         private static double Degrees(double angle)
         {
@@ -145,13 +190,71 @@ namespace AutoExport
 
         // One bend under the flat pattern: its angle and radius, and the boxes (model space) of its faces in the
         // flattened part, where its bend line lies.
-        private sealed class BendInfo
+        internal sealed class BendInfo
         {
             public string Name = "";
             public double Angle = Double.NaN, Radius = Double.NaN;
             public List<double[]> Boxes = new List<double[]>();
+            // The axes of its round faces, folded ({origin x, y, z, direction x, y, z, radius}, as SolidWorks'
+            // CylinderParams), for the part's bends.
+            public List<double[]> Axes = new List<double[]>();
             // The bend feature, whose faces' boxes are read only when lines have to be matched by place.
             public IFeature Feature;
+        }
+
+        // Which of the body's (folded) bends each flattened bend line belongs to; -1 for a line that can't be told.
+        // SolidWorks flattens about the fixed face, which doesn't move, so a bend next to it keeps its place: its line
+        // runs along the bend's axis, beside it (within the bend's outer radius across, and half the flattened bend
+        // along the face). A line along the axes of bends that differ is left. Then, if the lines left are as many as
+        // the bends that got none, and those bends are all alike, each of those lines gets that bend (two bends, one
+        // placed: the other line is the other bend). `lines` are {x1, y1, z1, x2, y2, z2} in the part, or null.
+        internal static int[] PlaceLines(IList<double[]> lines, IList<BendInfo> bends, out string how)
+        {
+            var placed = Enumerable.Repeat(-1, lines.Count).ToArray();
+            Func<int, string> kind = b => Math.Round(bends[b].Angle, 3) + "|" + Math.Round(bends[b].Radius, 7);
+            int byAxis = 0;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                if (line == null) continue;
+                double[] middle = { (line[0] + line[3]) / 2, (line[1] + line[4]) / 2, (line[2] + line[5]) / 2 };
+                double[] along = { line[3] - line[0], line[4] - line[1], line[5] - line[2] };
+                double length = Math.Sqrt(along.Sum(v => v * v));
+                if (length < 1e-9) continue;
+                var near = new List<int>();
+                for (int b = 0; b < bends.Count; b++)
+                {
+                    var axes = bends[b].Axes ?? new List<double[]>();
+                    if (axes.Count == 0) continue;
+                    double outer = axes.Max(axis => axis[6]);
+                    double angle = bends[b].Angle * Math.PI / 180;
+                    if (Double.IsNaN(angle)) continue;
+                    double reach = Math.Sqrt(Math.Pow(outer, 2) + Math.Pow(angle * outer / 2, 2)) * 1.25 + 1e-4;
+                    var box = Union(bends[b].Boxes);
+                    if (box != null && BendAt(new[] { box }, middle, reach) < 0) continue;
+                    foreach (var axis in axes)
+                    {
+                        double[] direction = { axis[3], axis[4], axis[5] };
+                        double size = Math.Sqrt(direction.Sum(v => v * v));
+                        if (size < 1e-9) continue;
+                        double parallel = Math.Abs((along[0] * direction[0] + along[1] * direction[1] + along[2] * direction[2]) / (length * size));
+                        if (parallel < 0.999) continue;
+                        double[] offset = { middle[0] - axis[0], middle[1] - axis[1], middle[2] - axis[2] };
+                        double t = (offset[0] * direction[0] + offset[1] * direction[1] + offset[2] * direction[2]) / (size * size);
+                        double across = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(offset[k] - t * direction[k], 2)));
+                        if (across <= reach) { near.Add(b); break; }
+                    }
+                }
+                if (near.Count > 0 && near.Select(kind).Distinct().Count() == 1) { placed[i] = near[0]; byAxis++; }
+            }
+            var left = Enumerable.Range(0, lines.Count).Where(i => placed[i] < 0).ToList();
+            var unused = Enumerable.Range(0, bends.Count).Where(b => !placed.Contains(b)).ToList();
+            int byElimination = 0;
+            if (left.Count > 0 && left.Count == unused.Count && unused.Select(kind).Distinct().Count() == 1)
+                foreach (int i in left) { placed[i] = unused[0]; byElimination++; }
+            how = byAxis + " of " + lines.Count + " by axis" + (byElimination > 0 ? ", " + byElimination + " as the bend left" : "") +
+                (placed.Contains(-1) ? ", " + placed.Count(b => b < 0) + " not told" : "");
+            return placed;
         }
 
         // The boxes of a bend feature's faces (or, failing that, of the feature), read late bound.
@@ -233,14 +336,25 @@ namespace AutoExport
                     var faces = LateCall(sub, "GetFaces") as object[] ?? new object[0];
                     var bodies = new HashSet<string>();
                     var boxes = new List<double[]>();
+                    var axes = new List<double[]>();
                     foreach (var face in faces)
                     {
                         var name = LateGet(LateCall(face, "GetBody"), "Name") as string;
                         if (!String.IsNullOrEmpty(name)) bodies.Add(name);
                         var box = LateCall(face, "GetBox") as double[];
                         if (box != null && box.Length >= 6) boxes.Add(box);
+                        try
+                        {
+                            var surface = LateCall(face, "GetSurface");
+                            if (LateCall(surface, "IsCylinder") is bool && (bool)LateCall(surface, "IsCylinder"))
+                            {
+                                var cylinder = LateGet(surface, "CylinderParams") as double[];
+                                if (cylinder != null && cylinder.Length >= 7) axes.Add(cylinder.Take(7).ToArray());
+                            }
+                        }
+                        catch (Exception) { }
                     }
-                    list.Add(new PartBend { Info = new BendInfo { Name = sub.Name ?? "", Angle = Degrees(angle), Radius = radius, Boxes = boxes }, Bodies = bodies });
+                    list.Add(new PartBend { Info = new BendInfo { Name = sub.Name ?? "", Angle = Degrees(angle), Radius = radius, Boxes = boxes, Axes = axes }, Bodies = bodies });
                 }
             };
             for (var feature = model.FirstFeature() as IFeature; feature != null; feature = feature.GetNextFeature() as IFeature)
@@ -263,6 +377,8 @@ namespace AutoExport
             var unknown = all.Where(bend => bodyName != null && bend.Bodies.Count == 0).Select(bend => bend.Info).ToList();
             note = "in the part's features: " + (found >= 0 ? found + " bends, " : "") + all.Count + " with an angle or radius" +
                 (bodyName == null ? "" : ", " + mine.Count + " on this body") + (unknown.Count > 0 ? ", " + unknown.Count + " whose body couldn't be told" : "");
+            ExportLog.Note("      " + note + (bodyName == null ? "" : " (body " + bodyName + ")") +
+                (mine.Count > 0 ? ": " + Describe(mine) : unknown.Count > 0 ? "; using those: " + Describe(unknown) : ""));
             return mine.Count > 0 ? mine : unknown;
         }
 

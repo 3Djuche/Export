@@ -99,6 +99,12 @@ static partial class AddInTests
         True(faulted(inBackground), "faulted");
         True(!(bool)Call("NoteFault", inBackground, fault), "noted once");
 
+        // A lost connection counts too; an ordinary failure doesn't.
+        True((bool)Call("SolidWorksGone", "The interface is unknown. (Exception from HRESULT: 0x800706B5)"), "interface unknown");
+        True((bool)Call("SolidWorksGone", "The RPC server is unavailable. (Exception from HRESULT: 0x800706BA)"), "server unavailable");
+        True(!(bool)Call("SolidWorksGone", "SolidWorks couldn't export the flat pattern."), "an ordinary failure");
+        True(!(bool)Call("SolidWorksGone", new object[] { null }), "nothing");
+
         var inSolidWorks = session(false);
         True(!(bool)Call("NoteFault", inSolidWorks, fault), "the user's own SolidWorks carries on as before");
         True(!faulted(inSolidWorks), "not faulted in the user's SolidWorks");

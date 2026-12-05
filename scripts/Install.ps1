@@ -12,6 +12,19 @@ if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) {
     throw 'Save your work and close SolidWorks before installing or uninstalling.'
 }
 
+# The background exporter and the window load AutoExport.dll, which can't be replaced while they run. The
+# background exporter stays a while after an export; it's stopped here unless an export is still running.
+$running = Join-Path $env:LOCALAPPDATA 'AutoExport\queue\running.json'
+$workers = @(Get-Process 'AutoExport.Worker' -ErrorAction SilentlyContinue)
+if ($workers.Count -gt 0 -and (Test-Path -LiteralPath $running)) {
+    throw 'An export is running in the background. Wait for it to finish, or Stop it on the Exports page, then try again.'
+}
+foreach ($process in ($workers + @(Get-Process 'auto-export-window' -ErrorAction SilentlyContinue))) {
+    Write-Host "Closing $($process.ProcessName) (process $($process.Id))."
+    Stop-Process -Id $process.Id -Force
+    $process.WaitForExit(10000) | Out-Null
+}
+
 $destination = Join-Path $env:ProgramFiles 'Auto Export for SolidWorks'
 $dll = Join-Path $destination 'AutoExport.dll'
 $regAsm = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'

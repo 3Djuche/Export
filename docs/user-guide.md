@@ -326,6 +326,12 @@ Click the gear button. Changes apply straight away; **Save settings** keeps them
   - A note is only written when the model's bend lines line up with the file's. If they don't, or a symmetric flat
     pattern could put two different notes on the wrong bends, the file is written without notes and its result says
     why.
+  - In a multibody part, each body gets only its own bends' angles and radii. When a body's bends all match, every
+    line gets the full note. When they differ (a 90° and a 30° bend, say), each line gets the bend it runs along:
+    SolidWorks flattens a body about its fixed face, so a bend next to that face stays where it was, with its line
+    beside it. When only one bend is left over, the last line gets that one. A line that can't be told this way keeps
+    the direction only (UP or DOWN), with the body's bends listed in the result, rather than risk a wrong angle.
+  - A flat body with no bends gets no notes and no message, and is exported once.
   - These apply to DXF files; DWG files are written as SolidWorks makes them. Line weights need DXF R2000 or later.
 - **Folders:** a folder per format, and how to sort flat patterns.
 - **When a file is already there:** replace it (default), skip it, or keep both.
@@ -413,8 +419,9 @@ sheet-metal body has its own flat pattern and that the cut list is up to date (r
 click Refresh.
 
 **A DXF has no bend notes.** The file's result in the details says why: no bend lines were exported (turn on Bend lines
-in Settings), SolidWorks didn't report the bends, or the flat pattern is symmetric enough that a note could land on the
-wrong bend.
+in Settings), SolidWorks didn't report the bends, the flat pattern is symmetric enough that a note could land on the
+wrong bend, or (direction only) the body's bends differ and SolidWorks doesn't say which line is which. A flat body with
+no bends simply has none, and says nothing.
 
 **A file failed.** The details list the reason for each file. Files open in another program can't be replaced; close
 them or choose **Keep both**.

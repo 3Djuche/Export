@@ -89,6 +89,13 @@ namespace AutoExport
                 var bends = ReadBends(model, bendSource, settings.BendNotes, out problem);
                 ExportLog.Note("  " + bends.Count + " bend lines" + (problem == null ? "" : " (" + problem + ")"));
                 if (problem != null && settings.BendNotes) messages.Add(problem);
+                // No bends (a flat body): SolidWorks' export is the file; there are no bend lines to style or note.
+                if (bends.Count == 0 && problem == null)
+                {
+                    File.Copy(with, file, true);
+                    ExportLog.Note("  no bends: SolidWorks' export kept as it is");
+                    return messages;
+                }
 
                 List<string> single = null;
                 try { single = DxfBendLines.FinishSingle(with, file, style, bends); }

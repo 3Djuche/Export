@@ -55,6 +55,8 @@ static partial class AddInTests
         Test("Skip unchanged: the record keeps what two exports at once each wrote", ExportRecordMerges);
         Test("Retry failed takes the files that failed or weren't reached, or all of a job that stopped", RetryChoosesFailed);
         Test("a retry is the same job, run now, with just those files and their report rows", RetryJobKeepsSettings);
+        Test("a body's bends are summed up by angle and radius, in inches", DescribesBends);
+        Test("a bend line goes to the folded bend whose axis it runs along and lies beside, or to the one bend left", PlacesLinesByBendAxis);
         Test("in the background SolidWorks, a fault inside SolidWorks stops the export for a fresh one", SolidWorksFaults);
         Test("a flat body of one thickness is a plate, with its thickness and size; a block or a stepped body isn't", FindsPlates);
         Test("plate sizes are written in the part's units", PlateLengths);

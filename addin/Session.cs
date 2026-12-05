@@ -58,6 +58,9 @@ namespace AutoExport
             public bool Ended;
             // Set from the reader thread when the window asks to stop an export; checked between files.
             public volatile bool Cancel;
+            // Where a scan has got to, for the background export's window (a big assembly takes minutes to read);
+            // null when nothing is shown.
+            public Action<string> ScanProgress;
             // Lightweight components the scan resolved to read them, with the state each was in. They stay resolved
             // while the window may still preview or export them, and go back when it's done (see RestoreLightweight).
             public readonly List<KeyValuePair<IComponent2, int>> Resolved = new List<KeyValuePair<IComponent2, int>>();
