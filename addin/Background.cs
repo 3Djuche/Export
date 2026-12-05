@@ -58,6 +58,8 @@ namespace AutoExport
             public string Queued { get; set; }
             // "now", or the local time to run it ("2026-12-03T17:00:00").
             public string RunAt { get; set; }
+            // "daily", "weekdays" or "weekly": after it runs, it's added again for the next such time (NextRun).
+            public string Repeat { get; set; }
         }
 
         // ---------------------------------------------------------------------------------------------------------
@@ -145,6 +147,7 @@ namespace AutoExport
         // (backgroundSolidWorks) for the next job.
         private string RunJob(BackgroundJob job, string stopFile, Action<object> say)
         {
+            Interlocked.Exchange(ref windowsHidden, 0);
             // Set when the job is over, ending its heartbeat.
             var over = new ManualResetEvent(false);
             var settings = (job.Settings ?? ExportSettings.Defaults()).Clean();
@@ -287,6 +290,7 @@ namespace AutoExport
                     var partSettings = settings.Clean();
                     partSettings.ExportReport = false;
                     partSettings.ExportZip = false;
+                    partSettings.CombinePdf = false;   // once, over every file, at the end
                     partSettings.OpenFolder = false;
                     current.SolidWorksFaulted = false;
                     if (stopAsked) break;
@@ -357,6 +361,8 @@ namespace AutoExport
                 over.Set();
             }
 
+            int shown = Interlocked.Exchange(ref windowsHidden, 0);
+            if (shown > 0) ExportLog.Note("The background SolidWorks showed a window " + Plural(shown, "time") + "; each was hidden again.");
             // Files not reached because of Stop are said to be canceled (so Retry failed offers them).
             if (stopAsked)
                 foreach (int index in pending)
@@ -387,9 +393,10 @@ namespace AutoExport
                 }
             }) { IsBackground = true, Name = "Auto Export watchdog" }.Start();
 
-            // SolidWorks hidden (Visible false) still showed its window on the user's screen as a document opened, and
-            // closing it, thinking it a stray copy, emptied the background session. Any window of its that shows is
-            // hidden again at once (and noted in the log).
+            // SolidWorks hidden (Visible false) still shows its window on the user's screen as a part opens, which looks
+            // like the user's own SolidWorks opening and closing parts; and closing it, thinking it a stray copy, emptied
+            // the background session. Any window of its that shows is hidden again within a quarter second. Hiding it
+            // the instant it showed (a WinEvent hook, 2026-12-04) made every flat-pattern export fail, so it isn't.
             new Thread(() => {
                 var noted = new HashSet<IntPtr>();
                 while (!over.WaitOne(250))
@@ -401,6 +408,11 @@ namespace AutoExport
                 }
             }) { IsBackground = true, Name = "Auto Export window hider" }.Start();
         }
+
+        // How many times the background SolidWorks showed a window that was hidden again (noted per export).
+        private static int windowsHidden;
+
+
 
         // Closes the kept SolidWorks (the background program is done).
         private void CloseBackgroundSolidWorks()
@@ -469,6 +481,9 @@ namespace AutoExport
             }
             try { solidWorks.Visible = false; } catch (COMException) { }
             try { solidWorks.UserControl = false; } catch (COMException) { }
+            // Documents keep their windows (the window hider hides them): with DocumentVisible off for parts, or even
+            // just for drawings, every flat-pattern export failed (2026-12-04), as SolidWorks exports a flat pattern
+            // through a drawing of its own.
             app = solidWorks;
             SolidWorksApp = solidWorks;
             try { MathUtility = LateCall(solidWorks, "GetMathUtility"); } catch (Exception) { MathUtility = null; }
@@ -528,6 +543,7 @@ namespace AutoExport
             foreach (var window in found)
             {
                 ShowWindow(window, 0);   // SW_HIDE
+                Interlocked.Increment(ref windowsHidden);
                 if (noted.Add(window))
                 {
                     var title = new StringBuilder(256);

@@ -42,7 +42,8 @@ let componentIndex = new Map();
 const presetKeys = ["AssemblyFormats", "PartFormats", "SheetFormats", "BodyFormats", "NameTemplate", "FlatNameTemplate", "BodyNameTemplate", "OutputLocation", "OutputFolder", "Subfolder",
     "FolderPerFormat", "FlatGrouping", "Conflict", "StepAP", "DxfVersion", "FlatOptions", "UncheckToolbox", "UncheckExcluded",
     "IncludeSubassemblies", "AllConfigurations", "OpenFolder", "DrawingFormats", "DrawingNameTemplate", "FindOtherDrawings", "LabelCombined", "BendStyling", "BendLayer", "BendColor", "BendLinetype", "BendLineweight",
-    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats", "LibraryFolders"];
+    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats", "LibraryFolders",
+    "CombinePdf", "CheckDxf"];
 
 function update() {
     planned = plan();
@@ -59,6 +60,11 @@ function updateControls() {
     exportButton.textContent = (count ? "Export " + count + (count === 1 ? " file" : " files") : "Export") + (at ? " at " + at.replace(/^Tomorrow /, "tomorrow ") : "");
     exportButton.disabled = busy || !scan.document || count === 0 || planned.errors.length > 0;
     $("#export-when").disabled = busy;
+    // Repeat goes with a later time only.
+    const later = $("#export-when").value !== "now";
+    $("#export-repeat").hidden = !later;
+    $("#export-repeat").disabled = busy;
+    if (!later) $("#export-repeat").value = "";
     $("#open-exports").disabled = busy;
     const status = $("#status");
     status.textContent = scan.document ? planned.errors.join(" ") : "";

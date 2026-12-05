@@ -273,6 +273,26 @@ imports into most nesting and quoting software. With **Zip the exported files** 
 also put in `Frame export.zip`, each under its folder, ready to send. Both go in the folder that holds everything
 exported.
 
+**Check before the laser** (Settings > After exporting, on unless you turn it off): each flat-pattern DXF is read the
+way a cutting program reads it (the outline and holes; bend lines, bend notes and combined-file labels left out) and
+checked for:
+
+- an outline that doesn't close: a loose end with nothing within a thousandth of an inch of it. A line ending on
+  another edge (a bend line, say) isn't a loose end.
+- a line or arc drawn twice, so it would be cut twice.
+- tiny stray pieces: anything under 0.02" across, or a line or arc shorter than a thousandth.
+
+A file with something to look at still counts as exported, with "Check before cutting: ..." and where it is (in the
+file's units) in its result, in the report, and in the summary ("1 DXF to look at before cutting"). Drawings' DXFs
+aren't checked.
+
+**One PDF of the drawings** (Settings > After exporting): when two or more drawings are exported as PDF, they go in one
+PDF instead of one each, named after the document (`Frame drawings.pdf`) and put where the drawings' PDFs go, in the
+list's order, with a bookmark for each drawing. The pages are copied exactly as SolidWorks wrote them. Each drawing's
+result (and report line) says which pages are its own. If the PDF can't be put together, the separate PDFs are kept and
+the summary says why. With Skip unchanged, drawings are always exported again in this case, since their own PDFs
+aren't kept.
+
 ### Assemblies and flat patterns
 
 An assembly with sheet-metal parts has DXF, DWG and Drawing in its checklist too:
@@ -348,7 +368,8 @@ then puts back your own. It also turns on "Save all components of an assembly in
 while it exports, so an assembly is always one file (one file per part comes from Each component instead). Anything
 not set here comes from SolidWorks' **Tools > Options > System Options > Export**.
 
-**After exporting:** open the export folder, write a report, zip the files.
+**After exporting:** open the export folder, write a report, zip the files, put the drawings in one PDF, check the
+flat patterns before the laser, and show a notification when a background export finishes.
 
 **Appearance:** the same four themes and fonts as Auto Cut List, and the same body preview options: wireframe, shaded
 or shaded with edges, shadows, glossy lighting, cartoon, perspective, and the part's SolidWorks colors. The first time
@@ -377,8 +398,9 @@ its own, out of sight:
   starts it again and carries on from the file it was on. A file that fails SolidWorks twice is marked failed and left.
 - The first export starts SolidWorks and opens the assembly: a minute or two before the first file. SolidWorks is then
   kept for 15 minutes after the last export, so the next one starts at once.
-- If a SolidWorks window shows up that you didn't open, it's the background one: it's hidden again straight away. Don't
-  close it.
+- SolidWorks needs its documents in windows to export flat patterns, so the background SolidWorks' window can flash up
+  as parts and drawings open (for under a quarter second each time; the log notes how many times). That's the
+  background SolidWorks, not yours: don't close it if you catch it.
 - It's a second SolidWorks session while it runs. That's usually fine with a standalone license; a network license may
   take a second seat. If it can't run, tick **Export in my SolidWorks** (Settings > Export options > Where exports run).
 
@@ -388,6 +410,10 @@ its time, each with **Remove**), and how the last exports went: the files writte
 has **Retry N failed**: it exports just the files that failed (and any it didn't reach, if it was stopped) again,
 straight away in the background, with the same document, configuration and settings, from the files as they're saved
 now. The last 50 exports can be retried.
+
+When an export in the background finishes, a Windows notification says how it went (the same summary as the Exports
+page), and clicking it opens the export's folder. It's still in Windows' notification list while the background program
+is running (15 minutes after the last export). Turn it off under Settings > After exporting.
 
 ### Later
 
@@ -402,6 +428,13 @@ Clicking it saves what's changed and adds the export to the list for that time; 
 - Each export uses the files as they're saved on disk when it runs, so changes you save in the meantime are in it.
 - An export set for later always runs in the background, even with Export in my SolidWorks ticked. The report and zip
   are written as usual; the export folder doesn't open on its own.
+
+**Repeat:** with a later time chosen, a second list beside it offers **Once**, **Every day**, **Every weekday** (Monday
+to Friday) or **Every week**. A repeating export is added back to the list for its next time each time it runs. The
+Exports page shows it as "At Mon 5:00 PM, then every weekday"; **Remove** ends the repeats. **Stop** on a running
+repeat stops that run only; its next one is already on the list. If the computer was off through several of its
+times, it runs once when it's back, then carries on from the next one. Tick **Skip unchanged** with it, so each run only
+exports what's changed since the last.
 
 ## Troubleshooting
 

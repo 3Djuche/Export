@@ -233,12 +233,25 @@ namespace AutoExport
             {
                 if (pair.Code == 102) { reactors = pair.Text.StartsWith("{", StringComparison.Ordinal); continue; }
                 if (reactors || StyleCodes.Contains(pair.Code)) continue;
-                text.Append('|').Append(pair.Code).Append(':').Append(pair.Text);
+                text.Append('|').Append(pair.Code).Append(':').Append(Rounded(pair));
             }
             return text.ToString();
         }
 
-        // The entities in `with` that aren't in `without`: the bend lines.
+        // A coordinate or size to 8 decimals: SolidWorks' two exports of one flat pattern can differ in the last digits
+        // (an arc's radius 0.5000000000000004 in one, 0.4999999999999991 in the other), which once put outline arcs on
+        // the bend layer.
+        private static string Rounded(Pair pair)
+        {
+            bool number = (pair.Code >= 10 && pair.Code <= 59) || (pair.Code >= 210 && pair.Code <= 239);
+            double value;
+            if (!number || !Double.TryParse(pair.Text, NumberStyles.Float, Invariant, out value)) return pair.Text;
+            value = Math.Round(value, 8);
+            return (value == 0 ? 0.0 : value).ToString("0.########", Invariant);
+        }
+
+        // The lines in `with` that aren't in `without`: the bend lines (always straight lines; anything else that differs
+        // is the outline written a little differently).
         private static List<Placed> Difference(Document without, Document with)
         {
             var counts = new Dictionary<string, int>();
@@ -255,7 +268,7 @@ namespace AutoExport
                 string key = Key(placed.Item);
                 int count;
                 if (counts.TryGetValue(key, out count) && count > 0) counts[key] = count - 1;
-                else added.Add(placed);
+                else if (placed.Item.Type == "LINE") added.Add(placed);
             }
             return added;
         }

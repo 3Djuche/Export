@@ -18,7 +18,8 @@ function reportRow(output) {
 function exportRequest(outputs) {
     return {
         Outputs: outputs.map(output => ({Row: output.rowKey, Kind: output.kind, Format: output.format, Item: output.item, File: output.file})),
-        BuildQuantity: buildQuantity, Report: settings.ExportReport ? outputs.map(reportRow) : null, When: exportWhen()
+        BuildQuantity: buildQuantity, Report: settings.ExportReport ? outputs.map(reportRow) : null, When: exportWhen(),
+        Repeat: exportWhen() === "now" ? "" : $("#export-repeat").value
     };
 }
 
@@ -62,7 +63,9 @@ function exportWhen() {
 
 function whenLabel() {
     const select = $("#export-when");
-    return select.value === "now" ? "" : select.selectedOptions[0]?.textContent ?? "";
+    if (select.value === "now") return "";
+    const repeat = $("#export-repeat");
+    return (select.selectedOptions[0]?.textContent ?? "") + (repeat.value ? ", " + repeat.selectedOptions[0].textContent.toLowerCase() : "");
 }
 
 // `background`: in a SolidWorks of its own (the add-in's background export program), so the user's SolidWorks stays free.
@@ -112,6 +115,7 @@ async function exportFiles() {
             // Set for later: on the Exports page until then; the choice goes back to Now.
             savedSettings = JSON.stringify(settings);
             $("#export-when").value = "now";
+            $("#export-repeat").value = "";
             setHostStatus([message.message, message.warning].filter(Boolean).join(" "), Boolean(message.warning));
         } else if (message?.type === "queued") {
             savedSettings = JSON.stringify(settings);
@@ -142,6 +146,7 @@ $("#skip-unchanged").addEventListener("change", () => { settings.SkipUnchanged =
 // The hours move on: the list is brought up to date when it's opened, and the button says the time chosen.
 for (const event of ["focus", "pointerdown", "keydown"]) $("#export-when").addEventListener(event, () => { if (!busy) renderWhen(); });
 $("#export-when").addEventListener("change", update);
+$("#export-repeat").addEventListener("change", update);
 renderWhen();
 $("#stop-export").addEventListener("click", () => {
     $("#stop-export").disabled = true;
@@ -262,6 +267,9 @@ function syncControls() {
     renderLibraryFolders();
     $("#export-report").checked = Boolean(settings.ExportReport);
     $("#export-zip").checked = Boolean(settings.ExportZip);
+    $("#combine-pdf").checked = Boolean(settings.CombinePdf);
+    $("#check-dxf").checked = settings.CheckDxf !== false;
+    $("#notify-done").checked = settings.NotifyWhenDone !== false;
     for (const select of $$("[data-format-option]")) {
         const value = settings.FormatOptions?.[select.dataset.formatOption];
         select.value = value === undefined || ![...select.options].some(option => option.value === String(value)) ? "" : String(value);

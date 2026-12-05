@@ -114,6 +114,28 @@ namespace AutoExport
             return new DateTime(time.Year, time.Month, time.Day, time.Hour, time.Minute, 0);
         }
 
+        // A repeat the window chose: "daily", "weekdays", "weekly", or null for once.
+        internal static string RepeatOf(string repeat)
+        {
+            return repeat == "daily" || repeat == "weekdays" || repeat == "weekly" ? repeat : null;
+        }
+
+        // How a repeat is said: "every day", "every weekday", "every week".
+        internal static string SpokenRepeat(string repeat)
+        {
+            return repeat == "daily" ? "every day" : repeat == "weekdays" ? "every weekday" : repeat == "weekly" ? "every week" : "";
+        }
+
+        // A repeating job's next time after `last`: the next day, weekday (Monday to Friday) or week at the same time
+        // of day, and after `now` (runs missed while the computer was off aren't made up one by one).
+        internal static DateTime NextRun(DateTime last, string repeat, DateTime now)
+        {
+            var next = last;
+            do next = next.AddDays(repeat == "weekly" ? 7 : 1);
+            while (next <= now.AddMinutes(1) || (repeat == "weekdays" && (next.DayOfWeek == DayOfWeek.Saturday || next.DayOfWeek == DayOfWeek.Sunday)));
+            return next;
+        }
+
         // Whether a job is due: to run now, or its time has come.
         private static bool Due(string file)
         {
@@ -162,6 +184,7 @@ namespace AutoExport
         {
             var job = MakeJob(current, message, settings, notes);
             job.RunAt = time == null ? "now" : time.Value.ToString(RunAtFormat, CultureInfo.InvariantCulture);
+            job.Repeat = time == null ? null : RepeatOf(message.Repeat);
             if (time != null)
             {
                 // Nobody may be there to see the folder open later.
@@ -213,10 +236,12 @@ namespace AutoExport
                 warning = "Windows didn't schedule it (" + error.Message + "). Open Exports and choose Run now, or export again.";
             }
             int files = (message.Outputs ?? new Output[0]).Length;
+            string repeat = RepeatOf(message.Repeat);
             return new {
                 type = "queued", id, later = true,
                 message = String.Join(" ", notes.Concat(new[] { Plural(files, "file") + " from " + current.DocumentTitle + " will export at " +
-                    SpokenWhen(time, DateTime.Now) + ", in the background. Exports shows what's waiting." })),
+                    SpokenWhen(time, DateTime.Now) + (repeat == null ? "" : " and then " + SpokenRepeat(repeat) + " at that time") +
+                    ", in the background. Exports shows what's waiting." })),
                 warning
             };
         }
@@ -315,6 +340,16 @@ namespace AutoExport
         }
 
         // A waiting job's RunAt: "now" or its time (RunTime reads it).
+        private static string RepeatOfFile(string file)
+        {
+            try
+            {
+                var job = Serializer().Deserialize<BackgroundJob>(File.ReadAllText(file));
+                return job == null ? null : job.Repeat;
+            }
+            catch (Exception) { return null; }
+        }
+
         private static string RunAtOf(string file)
         {
             try
@@ -343,10 +378,10 @@ namespace AutoExport
                         id, title = job.Title ?? Path.GetFileName(job.Document), document = job.Document,
                         files = job.Outputs == null ? 0 : job.Outputs.Length, queued = job.Queued,
                         runAt = RunTime(job.RunAt) == null ? "now" : RunTime(job.RunAt).Value.ToString(RunAtFormat, CultureInfo.InvariantCulture),
-                        running = running != null && running.Id == id
+                        running = running != null && running.Id == id, repeat = SpokenRepeat(RepeatOf(job.Repeat))
                     });
                 }
-                catch (Exception) { jobs.Add(new { id, title = Path.GetFileName(file), document = "", files = 0, queued = "", runAt = "now", running = false }); }
+                catch (Exception) { jobs.Add(new { id, title = Path.GetFileName(file), document = "", files = 0, queued = "", runAt = "now", running = false, repeat = "" }); }
             }
             var done = new List<object>();
             foreach (var file in DoneResults().Take(20))
@@ -376,9 +411,10 @@ namespace AutoExport
                 File.WriteAllText(StopFile(id), "stop");
                 return QueueList("Stopping after the file being written...");
             }
+            bool repeating = File.Exists(JobFile(id)) && RepeatOf(RepeatOfFile(JobFile(id))) != null;
             if (File.Exists(JobFile(id))) File.Delete(JobFile(id));
             try { ScheduleExports(); } catch (Exception) { }
-            return QueueList("Removed.");
+            return QueueList(repeating ? "Removed; it won't repeat any more." : "Removed.");
         }
 
         // The files of a finished job to try again: those that failed, and those not reached (it was stopped). A job
@@ -556,6 +592,7 @@ namespace AutoExport
                     {
                         addIn.CloseBackgroundSolidWorks();
                         over.Set();
+                        EndNotifications();
                     }
                 }
                 finally
@@ -573,6 +610,7 @@ namespace AutoExport
             string id = JobId(file);
             var result = new JobResult { Id = id, Title = Path.GetFileName(file), Started = NowText(), Failures = new List<JobFailure>() };
             var running = new RunningJob { Id = id, Title = result.Title, Text = "Starting...", Since = result.Started };
+            BackgroundJob job = null;
             var lastWritten = Stopwatch.StartNew();
             Action<bool> writeRunning = always => {
                 if (!always && lastWritten.Elapsed < TimeSpan.FromMilliseconds(750)) return;
@@ -581,7 +619,7 @@ namespace AutoExport
             };
             try
             {
-                var job = serializer.Deserialize<BackgroundJob>(File.ReadAllText(file));
+                job = serializer.Deserialize<BackgroundJob>(File.ReadAllText(file));
                 result.Title = running.Title = job.Title ?? Path.GetFileName(job.Document);
                 result.Document = job.Document;
                 result.Files = running.Total = job.Outputs == null ? 0 : job.Outputs.Length;
@@ -632,6 +670,30 @@ namespace AutoExport
             try { File.Delete(file); } catch (Exception error) { ExportLog.Note("The job " + file + " couldn't be removed: " + error.Message); }
             try { File.Delete(StopFile(id)); } catch (Exception) { }
             try { File.Delete(RunningFile()); } catch (Exception) { }
+
+            // A repeating export goes back on the list for its next time.
+            string repeat = job == null ? null : RepeatOf(job.Repeat);
+            if (repeat != null)
+                try
+                {
+                    var last = RunTime(job.RunAt) ?? DateTime.Now;
+                    var next = NextRun(last, repeat, DateTime.Now);
+                    job.RunAt = next.ToString(RunAtFormat, CultureInfo.InvariantCulture);
+                    job.Queued = NowText();
+                    File.WriteAllText(JobFile(NewJobId()), serializer.Serialize(job), new UTF8Encoding(false));
+                    ExportLog.Note("It repeats " + SpokenRepeat(repeat) + "; next at " + next.ToString("ddd yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ".");
+                    ScheduleExports();
+                }
+                catch (Exception error) { ExportLog.Note("The next run of a repeating export couldn't be set: " + error.Message); }
+
+            // A notification, unless turned off.
+            if (job == null || job.Settings == null || job.Settings.NotifyWhenDone)
+            {
+                bool ok = result.Error == null && result.Failed == 0 && (result.Message ?? "").IndexOf("before cutting", StringComparison.Ordinal) < 0;
+                string text = result.Error != null ? "Stopped: " + result.Error : result.Message;
+                if (repeat != null) text += " Next: " + SpokenWhen(RunTime(job.RunAt) ?? DateTime.Now, DateTime.Now) + ".";
+                NotifyFinished(result.Title, ok, text, result.Folder);
+            }
         }
 
         // What an export's answer (Summarize) says, into a job's result.

@@ -28,7 +28,8 @@ if ($LASTEXITCODE) {
 }
 # The background export program: a small .exe that runs the export queue in a SolidWorks of its own (addin\Queue.cs).
 $worker = Join-Path $out 'AutoExport.Worker.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ "/out:$worker" "/reference:$dll" ($interop | ForEach-Object { "/reference:$_" }) (Join-Path $root 'worker\Worker.cs')
+# Its icon is the app's, so its notifications (addin\Notify.cs) show Auto Export's icon.
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$(Join-Path $root 'icons\app\icon.ico')" "/out:$worker" "/reference:$dll" ($interop | ForEach-Object { "/reference:$_" }) (Join-Path $root 'worker\Worker.cs')
 if ($LASTEXITCODE) { throw 'Background export program compilation failed.' }
 # The window's icons are edited in icons\window. The window can only load files from window\ui, so they're
 # copied into window\ui\icons for each build (that folder is build output, emptied first so removed icons don't

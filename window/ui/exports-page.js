@@ -40,13 +40,14 @@ function renderExports() {
             const progress = running.Total ? running.Done + " of " + running.Total + " files" : "";
             details.push(exportsDetail("Exporting now" + (progress ? ", " + progress : "") + (running.Text ? ": " + running.Text : ""), "detail now"));
         } else {
-            details.push(exportsDetail((job.runAt === "now" ? "Next. " : "At " + exportsWhen(job.runAt) + ". ") + job.files + (job.files === 1 ? " file" : " files") +
-                (job.queued ? ", added " + exportsWhen(job.queued) : "")));
+            details.push(exportsDetail((job.runAt === "now" ? "Next. " : "At " + exportsWhen(job.runAt) + (job.repeat ? ", then " + job.repeat : "") + ". ") +
+                job.files + (job.files === 1 ? " file" : " files") + (job.queued ? ", added " + exportsWhen(job.queued) : "")));
         }
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = job.running ? "Stop" : "Remove";
-        remove.title = job.running ? "Stop after the file being written" : "Take this export off the list";
+        remove.title = job.running ? "Stop after the file being written" + (job.repeat ? " (it still repeats: remove its next run to end it)" : "")
+            : job.repeat ? "Take this export off the list, so it doesn't repeat any more" : "Take this export off the list";
         remove.dataset.remove = job.id;
         remove.disabled = busy;
         return exportsItem(job.title, details, remove);

@@ -138,7 +138,7 @@ namespace AutoExport
         };
 
         // A drawing made ready to save: open (in its own window) and active. Release closes it again if it was opened here.
-        private Prepared PrepareDrawing(DrawingRow drawing)
+        private Prepared PrepareDrawing(Session current, DrawingRow drawing)
         {
             if (!File.Exists(drawing.Path)) throw new InvalidOperationException(drawing.Title + " is no longer there. Click Refresh.");
             var model = app.GetOpenDocumentByName(drawing.Path) as IModelDoc2;
@@ -151,6 +151,13 @@ namespace AutoExport
                 if (model == null) throw new InvalidOperationException("SolidWorks couldn't open " + drawing.Title + " (error " + errors + ").");
                 prepared.Model = model;
                 prepared.Opened = true;
+                // In the background, a drawing of the assembly being exported stays open (see Prepared.KeepOpen).
+                if (current.StopIfDocumentCloses && current.Document != null)
+                {
+                    string main = Path.GetFileName(SafePath(current.Document) ?? "");
+                    prepared.KeepOpen = main.Length > 0 && DrawingReferences(drawing.Path).Any(reference =>
+                        String.Equals(Path.GetFileName(reference), main, StringComparison.OrdinalIgnoreCase));
+                }
             }
             int activation = 0;
             app.ActivateDoc3(model.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation);

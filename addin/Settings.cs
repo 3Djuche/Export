@@ -90,6 +90,12 @@ namespace AutoExport
             public bool ExportInMySolidWorks { get; set; }
             // Leave files that would come out the same: still there, and nothing they're made from saved since (ExportRecord.cs).
             public bool SkipUnchanged { get; set; }
+            // Check each flat-pattern DXF for what would cut wrong (DxfCheck.cs).
+            public bool CheckDxf { get; set; }
+            // One PDF of the drawings' PDFs too, in the window's order (PdfCombine.cs).
+            public bool CombinePdf { get; set; }
+            // A Windows notification when a background export finishes (Notify.cs).
+            public bool NotifyWhenDone { get; set; }
             public string Theme { get; set; }
             public string Font { get; set; }
             // The body viewer, as in Auto Cut List: "wireframe", "shaded" or "edges", and its lighting options.
@@ -113,7 +119,7 @@ namespace AutoExport
                     DisplayStyle = "edges", Shadows = false, Gloss = false, Cartoon = false, Perspective = false, PartColors = true,
                     LabelCombined = true, BendStyling = true, BendLayer = "BEND", BendColor = 1, BendLinetype = "CONTINUOUS", BendLineweight = 25,
                     BendNotes = false, BendNoteHeight = 3, BendNoteFormat = "{direction} {angle}° R{radius}",
-                    ExportReport = false, ExportZip = false, KeepOnTop = true, PlateFlats = false, LibraryFolders = new List<string>(),
+                    ExportReport = false, ExportZip = false, KeepOnTop = true, CheckDxf = true, CombinePdf = false, NotifyWhenDone = true, PlateFlats = false, LibraryFolders = new List<string>(),
                     FormatOptions = new Dictionary<string, int>(), FormatFolders = new Dictionary<string, string>()
                 };
             }
@@ -158,6 +164,7 @@ namespace AutoExport
                     BendNoteHeight = BendNoteHeight >= 0.5 && BendNoteHeight <= 50 ? BendNoteHeight : defaults.BendNoteHeight,
                     BendNoteFormat = Text(BendNoteFormat, defaults.BendNoteFormat),
                     ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks, SkipUnchanged = SkipUnchanged, PlateFlats = PlateFlats,
+                    CheckDxf = CheckDxf, CombinePdf = CombinePdf, NotifyWhenDone = NotifyWhenDone,
                     LibraryFolders = (LibraryFolders ?? new List<string>())
                         .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)
                         .Select(folder => folder.Trim().TrimEnd('\\', '/'))

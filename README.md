@@ -118,6 +118,9 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | `FlatPatterns.cs`, `Bends.cs` | Flat-pattern files and the SolidWorks calls behind them; reading bend lines and their angles |
 | `Plates.cs`, `FlatDrawings.cs` | Plates' flat patterns; flat-pattern drawings |
 | `Dxf.cs`, `DxfBends.cs`, `DxfCombine.cs` | Reading and writing DXF files; bend lines and notes in them; one DXF of a part's flat patterns |
+| `DxfCheck.cs` | The check before the laser: open outlines, lines or arcs drawn twice, tiny pieces |
+| `PdfCombine.cs` | One PDF of the drawings' PDFs, with a bookmark each |
+| `Notify.cs` | The Windows notification when a background export finishes |
 | `Queue.cs` | The list of exports (now and later), the Windows scheduled task, and the background program's loop |
 | `Background.cs` | Running one export in the background SolidWorks: starting, watching and restarting it |
 | `Settings.cs`, `FormatOptions.cs` | Settings and presets; the 3D formats' options |

@@ -80,6 +80,9 @@ namespace AutoExport
             // Opened in a window of its own here, so Release closes that window again.
             public bool Opened;
             public string Configuration;
+            // A drawing of the background export's own assembly: closing it would close the assembly too (it's open
+            // without a window), so it's left open until the export ends.
+            public bool KeepOpen;
         }
 
         // A part that isn't open in a window of its own is opened in one for its export. (Exporting it where the
@@ -151,7 +154,8 @@ namespace AutoExport
             // wasn't opened here (a virtual component, exported where it's loaded) is left alone.
             bool openedLater = false;
             try { openedLater = OpenedForExport.Remove(prepared.Model.GetTitle()); } catch (Exception) { }
-            if (prepared.Opened || openedLater)
+            if (prepared.KeepOpen) ExportLog.Note("  leaving the drawing open: closing it would close the assembly too");
+            else if (prepared.Opened || openedLater)
                 try { app.CloseDoc(prepared.Model.GetTitle()); } catch (Exception) { }
             // Every face, body and feature read from the part holds SolidWorks' object alive until .NET lets go of it,
             // which over a long export is thousands of them; they're let go of after each part, so SolidWorks can
@@ -308,7 +312,7 @@ namespace AutoExport
                     {
                         if (allUnchanged) ExportLog.Note(group.Key + ": every file unchanged since its last export; not opened");
                         else ExportLog.Note("Opening " + group.Key);
-                        if (problem == null && !current.Cancel && !allUnchanged) prepared = drawing != null ? PrepareDrawing(drawing) : Prepare(row);
+                        if (problem == null && !current.Cancel && !allUnchanged) prepared = drawing != null ? PrepareDrawing(current, drawing) : Prepare(row);
                     }
                     catch (Exception error)
                     {
@@ -359,6 +363,7 @@ namespace AutoExport
                                         else if (output.Kind == "body") WriteBody(prepared.Model, row, output.Item, target);
                                         else WriteModel(prepared.Model, target);
                                         results[entry.index] = Result("ok", target, String.Join(" ", notes));
+                                        if (drawing == null && settings.CheckDxf) CheckForLaser(results[entry.index], output, target, settings);
                                         if (sources != null)
                                             record.Set(drawing != null ? ValidateDrawingOutput(output) : ValidateOutput(output, row),
                                                 Stamp(sources, contentSettings, output.Kind, output.Format, output.Item));
@@ -381,6 +386,7 @@ namespace AutoExport
                                 }
                             }
                             results[entry.index]["seconds"] = Math.Round(fileClock.Elapsed.TotalSeconds, 1);
+                            if (drawing != null) results[entry.index]["drawing"] = true;
                             ExportLog.Note("  " + results[entry.index]["status"] + " in " + results[entry.index]["seconds"] + " s" +
                                 (String.IsNullOrEmpty(results[entry.index]["message"] as string) ? "" : ": " + results[entry.index]["message"]));
                             string status = (string)results[entry.index]["status"];
@@ -432,12 +438,51 @@ namespace AutoExport
             if (skipped > 0) parts.Add(skipped + " skipped (already there)");
             if (failed > 0) parts.Add(failed + " failed");
             if (canceled > 0) parts.Add(canceled + " not exported (stopped)");
+            int toCheck = results.Count(result => result != null && result.ContainsKey("check"));
+            if (toCheck > 0) parts.Add(Plural(toCheck, "DXF") + " to look at before cutting");
             string folderText = folders.Count == 1 ? " to " + folders[0] : folders.Count > 1 ? " to " + Plural(folders.Count, "folder") : "";
             string root = CommonFolder(folders);
+            // The drawings' PDFs in one, beside them, in the window's order, in place of them: once it's written, each
+            // drawing's PDF is removed and its result says where its pages are. If it can't be written, they're kept.
+            string combined = null;
+            if (settings.CombinePdf)
+            {
+                var pdfs = package.Where(result => result.ContainsKey("drawing") && ((string)result["file"]).EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                    .Select(result => (string)result["file"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (pdfs.Count >= 2)
+                    try
+                    {
+                        string stem = Path.GetFileNameWithoutExtension(current.DocumentTitle ?? "");
+                        combined = Path.Combine(CommonFolder(pdfs.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).ToList()),
+                            (stem.Length > 0 ? stem + " " : "") + "drawings.pdf");
+                        var counts = PdfCombine.Combine(pdfs, pdfs.Select(Path.GetFileNameWithoutExtension).ToList(), combined);
+                        int pages = counts.Sum();
+                        ExportLog.Note("Combined " + pdfs.Count + " drawing PDFs (" + pages + " pages) into " + combined);
+                        var firstPage = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        for (int i = 0, page = 1; i < pdfs.Count; page += counts[i], i++)
+                            firstPage[pdfs[i]] = counts[i] == 1 ? "page " + page : "pages " + page + "–" + (page + counts[i] - 1);
+                        foreach (var pdf in pdfs)
+                            try { File.Delete(pdf); } catch (Exception error) { ExportLog.Note("  " + pdf + " couldn't be removed: " + error.Message); }
+                        foreach (var result in package.Where(result => firstPage.ContainsKey((string)result["file"])))
+                        {
+                            string where = "In " + Path.GetFileName(combined) + ", " + firstPage[(string)result["file"]] + ".";
+                            string message = result["message"] as string;
+                            result["message"] = String.IsNullOrEmpty(message) ? where : message + " " + where;
+                            result["file"] = combined;
+                        }
+                        parts.Add("the drawings in one PDF (" + Path.GetFileName(combined) + ", " + Plural(pages, "page") + ")");
+                    }
+                    catch (Exception error)
+                    {
+                        ExportLog.Note("The drawings couldn't be combined: " + error);
+                        current.Warnings.Add("The drawings couldn't be put in one PDF: " + error.Message);
+                        combined = null;
+                    }
+            }
             // The report and zip go with the files, in the deepest folder that holds them all.
             if (package.Count > 0 && root.Length > 0 && (settings.ExportReport || settings.ExportZip))
             {
-                var writtenFiles = package.Select(result => (string)result["file"]).ToList();
+                var writtenFiles = package.Select(result => (string)result["file"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 try
                 {
                     if (settings.ExportReport)
@@ -460,6 +505,24 @@ namespace AutoExport
             return new {
                 type = "exported", ok = failed == 0, message = String.Join(", ", parts) + folderText + ".", folder = root, results
             };
+        }
+
+        // A flat-pattern DXF's check before the laser (DxfBendLines.Check): what would cut wrong goes in the file's
+        // message (and so the report) and its "check".
+        private static void CheckForLaser(Dictionary<string, object> result, Output output, string target, ExportSettings settings)
+        {
+            if (!target.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase) || (output.Kind != "flat" && output.Kind != "flats" && output.Kind != "asmflats")) return;
+            try
+            {
+                var problems = DxfBendLines.Check(target, settings.BendStyling ? settings.BendLayer : null);
+                ExportLog.Note("  checked for the laser: " + (problems.Count == 0 ? "fine" : String.Join("; ", problems)));
+                if (problems.Count == 0) return;
+                string text = "Check before cutting: " + String.Join("; ", problems) + ".";
+                string message = result["message"] as string;
+                result["message"] = String.IsNullOrEmpty(message) ? text : message + " " + text;
+                result["check"] = problems;
+            }
+            catch (Exception error) { ExportLog.Note("  the laser check couldn't read the file: " + error.Message); }
         }
 
         private static bool IsAssemblyRow(Session current, string key)

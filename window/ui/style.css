@@ -421,6 +421,7 @@ details.sub-option > summary { cursor: pointer; margin: 4px 0; }
 /* Exports page */
 #export-when { min-width: 9em; }
 .skip-unchanged { white-space: nowrap; }
+.result.check { color: var(--warning); }
 .exports-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 260px; overflow: auto; }
 .exports-list li { display: flex; align-items: baseline; gap: 8px; padding: 4px 6px; background: var(--pane); border: 1px solid var(--border); border-radius: 3px; }
 .exports-list .grow { flex: 1; min-width: 0; }

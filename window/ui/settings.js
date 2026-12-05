@@ -77,6 +77,9 @@ $("#export-in-my-solidworks").addEventListener("change", () => { settings.Export
 $("#label-combined").addEventListener("change", () => { settings.LabelCombined = $("#label-combined").checked; update(); });
 $("#export-report").addEventListener("change", () => { settings.ExportReport = $("#export-report").checked; update(); });
 $("#export-zip").addEventListener("change", () => { settings.ExportZip = $("#export-zip").checked; update(); });
+$("#combine-pdf").addEventListener("change", () => { settings.CombinePdf = $("#combine-pdf").checked; update(); });
+$("#check-dxf").addEventListener("change", () => { settings.CheckDxf = $("#check-dxf").checked; update(); });
+$("#notify-done").addEventListener("change", () => { settings.NotifyWhenDone = $("#notify-done").checked; update(); });
 $("#build-quantity").addEventListener("input", () => {
     const value = Math.floor(Number($("#build-quantity").value));
     if (!Number.isFinite(value) || value < 1 || value > 100000) return;

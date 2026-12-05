@@ -132,6 +132,7 @@
     <button id="cancel" type="button">Close</button>
     <label class="check skip-unchanged" title="Leave files that would come out the same: still there, and nothing they're made from (the part, or for an assembly's own files every file in it) saved since, with the same bend, DXF and format settings. A row whose files are all unchanged isn't opened."><input type="checkbox" id="skip-unchanged"> Skip unchanged</label>
     <select id="export-when" aria-label="When to export" title="When to export: now, or at a later hour, in the background (the computer is woken if it's asleep). Changed documents are saved when you click Export."><option value="now">Now</option></select>
+    <select id="export-repeat" hidden aria-label="Repeat" title="Run this export again at the same time: every day, every weekday (Monday to Friday) or every week, until you remove it on the Exports page. With Skip unchanged on, only what's changed is exported again."><option value="">Once</option><option value="daily">Every day</option><option value="weekdays">Every weekday</option><option value="weekly">Every week</option></select>
     <button id="export" type="button" class="primary" disabled title="Export these files now, in a SolidWorks of its own out of sight, so yours stays free. Changed documents are saved first.">Export</button>
   </footer>
 </div>
@@ -356,7 +357,11 @@
           <label class="check"><input type="checkbox" id="open-folder-after"> Open the export folder</label>
           <label class="check"><input type="checkbox" id="export-report"> Write a report of what was exported (a CSV file: file, quantity, material, thickness, size)</label>
           <label class="check"><input type="checkbox" id="export-zip"> Zip the exported files, ready to send</label>
-          <p class="hint">The report and the zip are named after the document and go in the folder that holds everything exported.</p>
+          <label class="check"><input type="checkbox" id="combine-pdf"> Put the drawings' PDFs in one PDF instead of one each, in the list's order, with a bookmark for each drawing</label>
+          <p class="hint">The report and the zip are named after the document and go in the folder that holds everything exported; the drawings' PDF goes beside the drawings (<code>&lt;document&gt; drawings.pdf</code>).</p>
+          <label class="check"><input type="checkbox" id="check-dxf"> Check flat-pattern DXFs before the laser: outlines that don't close, lines or arcs drawn twice, tiny stray pieces</label>
+          <p class="hint">Bend lines, bend notes and labels are left out of the check, as a cutting program would leave them out. What it finds goes with the file's result and in the report.</p>
+          <label class="check"><input type="checkbox" id="notify-done"> Show a Windows notification when a background export finishes (click it to open the folder)</label>
         </fieldset>
       </div>
       <div class="settings-group" data-settings-page="appearance" hidden>

@@ -171,4 +171,19 @@ static partial class AddInTests
         Equal(3, Get(retry, "Build"));
         Equal("2026-12-03T22:30:00", Get(retry, "Queued"));
     }
+
+    static void RepeatsAtTheNextTime()
+    {
+        // Friday 4 December 2026, 5 PM.
+        var friday = new DateTime(2026, 12, 4, 17, 0, 0);
+        Equal(new DateTime(2026, 12, 5, 17, 0, 0), Call("NextRun", friday, "daily", friday.AddMinutes(30)));
+        Equal(new DateTime(2026, 12, 7, 17, 0, 0), Call("NextRun", friday, "weekdays", friday.AddMinutes(30)));   // Monday
+        Equal(new DateTime(2026, 12, 11, 17, 0, 0), Call("NextRun", friday, "weekly", friday.AddMinutes(30)));
+        // The computer was off for three days: the next one from now, not each missed one.
+        Equal(new DateTime(2026, 12, 8, 17, 0, 0), Call("NextRun", friday, "daily", new DateTime(2026, 12, 8, 9, 0, 0)));
+        // Run early (Run now, at 9 AM Friday): still the next day's time.
+        Equal(new DateTime(2026, 12, 5, 17, 0, 0), Call("NextRun", new DateTime(2026, 12, 4, 17, 0, 0), "daily", new DateTime(2026, 12, 4, 9, 0, 0)));
+        Equal(null, Call("RepeatOf", "hourly"));
+        Equal("every weekday", Call("SpokenRepeat", "weekdays"));
+    }
 }

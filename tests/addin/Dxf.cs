@@ -9,7 +9,7 @@ using System.Text;
 
 static partial class AddInTests
 {
-    static string DxfFile(bool modern, IEnumerable<double[]> lines, int firstHandle)
+    static string DxfFile(bool modern, IEnumerable<double[]> lines, int firstHandle, string arcRadius = null)
     {
         var text = new StringBuilder();
         Action<int, string> pair = (code, value) => text.Append(code.ToString().PadLeft(3)).Append("\r\n").Append(value).Append("\r\n");
@@ -38,6 +38,17 @@ static partial class AddInTests
             if (modern) pair(100, "AcDbLine");
             pair(10, line[0].ToString(CultureInfo.InvariantCulture)); pair(20, line[1].ToString(CultureInfo.InvariantCulture)); pair(30, "0.0");
             pair(11, line[2].ToString(CultureInfo.InvariantCulture)); pair(21, line[3].ToString(CultureInfo.InvariantCulture)); pair(31, "0.0");
+        }
+        if (arcRadius != null)
+        {
+            // A rounded corner, its radius written to the last digit as SolidWorks does.
+            pair(0, "ARC");
+            if (modern) { pair(5, (handle++).ToString("X")); pair(330, "1F"); pair(100, "AcDbEntity"); }
+            pair(8, "0");
+            if (modern) pair(100, "AcDbCircle");
+            pair(10, "6.0"); pair(20, "4.0"); pair(30, "0.0"); pair(40, arcRadius);
+            if (modern) pair(100, "AcDbArc");
+            pair(50, "0.0"); pair(51, "90.0");
         }
         pair(0, "ENDSEC");
         pair(0, "EOF");
@@ -357,5 +368,137 @@ static partial class AddInTests
             place(new List<double[]> { lines[0], lines[1], new[] { -0.3, 0, 0, -0.3, 0.25, 0 } }, frame));
         // A line that can't be placed in the part (null) stays unknown.
         Equal("-1,0 (1 of 2 by axis, 1 not told)", place(new List<double[]> { null, lines[1] }, listOf(new[] { bend("A", 90, 0, 0.003175), bend("B", 30, 0.05, 0.08), bend("C", 45, 0.2, 0.2) })));
+    }
+
+    static void OutlineArcsStayOutline()
+    {
+        // SolidWorks' two exports of one flat pattern wrote an outline arc's radius differently in its last digits;
+        // the arc was taken for a bend line once. Only lines can be bend lines, and numbers are compared rounded.
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string without = Path.Combine(folder, "without.dxf"), with = Path.Combine(folder, "with.dxf"), output = Path.Combine(folder, "out.dxf");
+        File.WriteAllText(without, DxfFile(true, Outline, 0x20, "0.4999999999999991"));
+        File.WriteAllText(with, DxfFile(true, Outline.Concat(BendLines), 0x40, "0.5000000000000004"));
+        var type = addIn.GetType("AutoExport.DxfBendLines", true);
+        var style = Activator.CreateInstance(addIn.GetType("AutoExport.BendStyle", true), true);
+        type.GetMethod("Finish", Any).Invoke(null, new object[] { without, with, output, style, null });
+        var items = Items(output);
+        Equal("0", items.First(item => item.Type == "ARC").Get(8));
+        Equal(2, items.Count(item => item.Type == "LINE" && item.Get(8) == "BEND"));
+    }
+
+    static List<string> CheckCuts(double[][] lines, double[][] arcs)
+    {
+        return (List<string>)addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("CheckCuts", Any)
+            .Invoke(null, new object[] { lines, arcs, 0.001, 0.02, " in" });
+    }
+
+    static void ChecksForLaser()
+    {
+        // A 6 x 4 plate with a rounded corner (R0.5 at the top right) and a 1" hole.
+        var plate = new[] { new[] { 0.0, 0, 6, 0 }, new[] { 6.0, 0, 6, 3.5 }, new[] { 5.5, 4, 0, 4 }, new[] { 0.0, 4, 0, 0 } };
+        var corner = new[] { new[] { 5.5, 3.5, 0.5, 0, 90 } };
+        var hole = new[] { new[] { 3.0, 2, 0.5, 0, 360, 1 } };
+        Equal(0, CheckCuts(plate, corner.Concat(hole).ToArray()).Count);
+        // A bend line ending on the outline's edges isn't a loose end.
+        Equal(0, CheckCuts(plate.Concat(new[] { new[] { 2.0, 0, 2, 4 } }).ToArray(), corner).Count);
+        // The corner arc missing (put on another layer): two loose ends.
+        var open = CheckCuts(plate, new double[0][]);
+        Equal(1, open.Count);
+        Equal("the outline doesn't close: 2 loose ends (at 6, 3.5 in)", open[0]);
+        // A gap under a thousandth closes; a bigger one doesn't.
+        Equal(0, CheckCuts(new[] { new[] { 0.0, 0, 6, 0 }, new[] { 6.0005, 0, 6, 3.5 }, new[] { 5.5, 4, 0, 4 }, new[] { 0.0, 4, 0, 0 } }, corner).Count);
+        True(CheckCuts(new[] { new[] { 0.0, 0, 6, 0 }, new[] { 6.01, 0, 6, 3.5 }, new[] { 5.5, 4, 0, 4 }, new[] { 0.0, 4, 0, 0 } }, corner)[0].StartsWith("the outline doesn't close"), "a gap");
+        // An edge drawn twice (one reversed and shorter), and the hole twice.
+        var twice = CheckCuts(plate.Concat(new[] { new[] { 4.0, 0, 1, 0 } }).ToArray(), corner.Concat(hole).Concat(hole).ToArray());
+        Equal("2 lines or arcs are drawn twice, so cut twice (at 2.5, 0 in)", twice.Single());
+        // A speck: a tiny circle, and a line shorter than a thousandth.
+        var tiny = CheckCuts(plate.Concat(new[] { new[] { 1.0, 1, 1.0004, 1 } }).ToArray(), corner.Concat(new[] { new[] { 4.0, 1, 0.005, 0, 360, 1 } }).ToArray());
+        True(tiny.Any(problem => problem.StartsWith("2 tiny pieces (under 0.02 in)")), String.Join(" / ", tiny));
+    }
+
+    // A small PDF of `pages` pages, each saying its text; `packed` puts its objects in a compressed object stream with
+    // a cross-reference stream, as newer PDF writers do.
+    static byte[] PdfFile(string[] pages, bool packed)
+    {
+        var objects = new List<string>();
+        int count = pages.Length;
+        // 1 catalog, 2 pages (holding the page size and font for its pages), 3 font, then page and content pairs.
+        objects.Add("<</Type /Catalog /Pages 2 0 R>>");
+        objects.Add("<</Type /Pages /Count " + count + " /Kids [" + String.Join(" ", Enumerable.Range(0, count).Select(i => (4 + 2 * i) + " 0 R")) +
+            "] /MediaBox [0 0 612 792] /Resources <</Font <</F1 3 0 R>>>>>>");
+        objects.Add("<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
+        var contents = new List<string>();
+        for (int i = 0; i < count; i++)
+        {
+            objects.Add("<</Type /Page /Parent 2 0 R /Contents " + (5 + 2 * i) + " 0 R>>");
+            objects.Add(null);
+            contents.Add("BT /F1 24 Tf 72 700 Td (" + pages[i] + ") Tj ET");
+        }
+        var latin = Encoding.GetEncoding(28591);
+        var text = new StringBuilder("%PDF-1.5\n");
+        var offsets = new List<int>();
+        Func<int> at = () => latin.GetByteCount(text.ToString());
+        if (!packed)
+        {
+            for (int n = 1; n <= objects.Count; n++)
+            {
+                offsets.Add(at());
+                string body = objects[n - 1] ?? "<</Length " + contents[(n - 5) / 2].Length + ">>\nstream\n" + contents[(n - 5) / 2] + "\nendstream";
+                text.Append(n + " 0 obj\n" + body + "\nendobj\n");
+            }
+            int xref = at();
+            text.Append("xref\n0 " + (objects.Count + 1) + "\n0000000000 65535 f\r\n");
+            foreach (int offset in offsets) text.Append(offset.ToString("D10") + " 00000 n\r\n");
+            text.Append("trailer\n<</Size " + (objects.Count + 1) + " /Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF\n");
+            return latin.GetBytes(text.ToString());
+        }
+        // Packed: the dictionaries go in object stream N+1 (compressed); the content streams stay plain.
+        var packedNumbers = Enumerable.Range(1, objects.Count).Where(n => objects[n - 1] != null).ToList();
+        var head = new StringBuilder();
+        var data = new StringBuilder();
+        foreach (int n in packedNumbers) { head.Append(n + " " + data.Length + " "); data.Append(objects[n - 1] + "\n"); }
+        string raw = head.ToString() + data.ToString();
+        byte[] compressed;
+        using (var memory = new MemoryStream())
+        {
+            memory.WriteByte(0x78); memory.WriteByte(0x9C);
+            using (var deflate = new System.IO.Compression.DeflateStream(memory, System.IO.Compression.CompressionMode.Compress, true))
+            { var bytes = latin.GetBytes(raw); deflate.Write(bytes, 0, bytes.Length); }
+            compressed = memory.ToArray();
+        }
+        int stream = objects.Count + 1;
+        for (int n = 1; n <= objects.Count; n++)
+        {
+            if (objects[n - 1] != null) continue;
+            text.Append(n + " 0 obj\n<</Length " + contents[(n - 5) / 2].Length + ">>\nstream\n" + contents[(n - 5) / 2] + "\nendstream\nendobj\n");
+        }
+        text.Append(stream + " 0 obj\n<</Type /ObjStm /N " + packedNumbers.Count + " /First " + head.Length + " /Filter /FlateDecode /Length " + compressed.Length + ">>\nstream\n");
+        text.Append(latin.GetString(compressed)).Append("\nendstream\nendobj\n");
+        // A cross-reference stream (its table isn't read; the catalog is named in it).
+        text.Append((stream + 1) + " 0 obj\n<</Type /XRef /Size " + (stream + 2) + " /Root 1 0 R /W [1 2 1] /Length 0>>\nstream\n\nendstream\nendobj\nstartxref\n0\n%%EOF\n");
+        return latin.GetBytes(text.ToString());
+    }
+
+    static void CombinesPdfs()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string first = Path.Combine(folder, "A.pdf"), second = Path.Combine(folder, "B.pdf"), output = Path.Combine(folder, "all.pdf");
+        File.WriteAllBytes(first, PdfFile(new[] { "Frame sheet 1", "Frame sheet 2" }, false));
+        File.WriteAllBytes(second, PdfFile(new[] { "Guide" }, true));
+        var combine = addIn.GetType("AutoExport.PdfCombine", true).GetMethod("Combine", Any);
+        Equal("2,1", String.Join(",", (int[])combine.Invoke(null, new object[] { new[] { first, second }, new List<string> { "Frame", "Guide (Ø 12)" }, output })));
+        string result = Encoding.GetEncoding(28591).GetString(File.ReadAllBytes(output));
+        // The pages in order, each with the page size and font it took from its old page tree.
+        True(result.IndexOf("(Frame sheet 1)") < result.IndexOf("(Frame sheet 2)") && result.IndexOf("(Frame sheet 2)") < result.IndexOf("(Guide)"), "pages in order");
+        Equal(3, System.Text.RegularExpressions.Regex.Matches(result, @"/Type /Page\b").Count);
+        Equal(3, System.Text.RegularExpressions.Regex.Matches(result, @"/MediaBox \[0 0 612 792\]").Count);
+        True(result.Contains("/Count 3 /Kids ["), "one page tree of 3");
+        True(result.Contains("/Title (Frame)") && result.Contains("/Title <FEFF"), "a bookmark per file");
+        True(result.TrimEnd().EndsWith("%%EOF"), "a whole file");
+        // Not a PDF: a plain error.
+        File.WriteAllText(first, "hello");
+        Throws(() => combine.Invoke(null, new object[] { new[] { first, second }, new List<string>(), output }), "a file that isn't a PDF");
     }
 }

@@ -42,6 +42,10 @@ static partial class AddInTests
         Test("DXF: a turned, mirrored or millimeter file is lined up with the model", FindsPlacements);
         Test("DXF: notes are left out when a symmetric pattern could put them on the wrong bends", SkipsAmbiguousNotes);
         Test("DXF: a file without bend lines is kept as SolidWorks wrote it", NoBendLines);
+        Test("DXF: an outline arc written a little differently in the second export stays on the outline", OutlineArcsStayOutline);
+        Test("DXF: the laser check finds loose ends, lines cut twice and tiny pieces, and passes a good plate", ChecksForLaser);
+        Test("PDF: drawings' PDFs (plain or with compressed objects) combine in order, with a bookmark each", CombinesPdfs);
+        Test("a repeating export's next run: the next day, weekday or week, after now", RepeatsAtTheNextTime);
         Test("DXF: one export is enough when the model's bend lines show where the file's are", FinishesSingle);
         Test("DXF: one export is enough for a turned file when only one placement fits", FinishesSingleTurned);
         Test("DXF: one export isn't trusted when the bend lines could be outline edges; it asks for two", SingleFallsBack);

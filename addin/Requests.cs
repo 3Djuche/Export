@@ -46,6 +46,8 @@ namespace AutoExport
             public string[][] Report { get; set; }
             // Export: when to run it ("now", or a local time such as "2026-12-03T17:00:00"); Exports page: a job's id.
             public string When { get; set; }
+            // With a later time: "daily", "weekdays" or "weekly", or nothing for once.
+            public string Repeat { get; set; }
             public string Id { get; set; }
         }
 

@@ -291,6 +291,29 @@ test("the time beside Export offers Now and each coming hour for a day, and a la
     assert.equal(app.last("export").When, "now");
 });
 
+test("a later export can repeat every day, weekday or week; Repeat shows only with a later time", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => message.Action === "export"
+        ? {type: "queued", id: "9", later: true, message: "will export at 5:00 PM and then every weekday at that time"} : null});
+    const when = app.$("#export-when"), repeat = app.$("#export-repeat");
+    assert.equal(repeat.hidden, true);
+    when.value = [...when.options][2].value;
+    app.fire(when, "change");
+    assert.equal(repeat.hidden, false);
+    repeat.value = "weekdays";
+    app.fire(repeat, "change");
+    assert.match(app.$("#export").textContent, /, every weekday$/);
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(app.last("export").Repeat, "weekdays");
+    // Back to Now and Once afterwards; Now never repeats.
+    assert.equal(when.value, "now");
+    assert.equal(repeat.value, "");
+    assert.equal(repeat.hidden, true);
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(app.last("export").Repeat, "");
+});
+
 test("The Exports page lists running, waiting and finished exports, removes and stops jobs and runs them now", async () => {
     const later = new Date(Date.now() + 3 * 3600000);
     later.setMinutes(0, 0, 0);

@@ -72,7 +72,7 @@ function renderDetails() {
             const result = results.get(output.file.toLowerCase());
             if (result) {
                 const note = document.createElement("span");
-                note.className = "result " + result.status;
+                note.className = "result " + result.status + (result.check ? " check" : "");
                 note.textContent = {ok: "\u2713 Exported" + (result.file.toLowerCase() !== output.file.toLowerCase() ? " as " + result.file : "") +
                     (result.message ? ". " + result.message : ""),
                     skipped: "Skipped: " + result.message, failed: "\u2717 " + result.message, canceled: "Not exported (stopped)"}[result.status] ?? result.message;
