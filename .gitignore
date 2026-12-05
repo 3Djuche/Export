@@ -10,3 +10,6 @@ window/target/
 *.zip
 .env
 node_modules/
+# The Flaticon original of the finished-export picture: kept on this PC (the license doesn't allow sharing the
+# file); only the .ico made from it is in the repository.
+icons/notify/export-finished.svg

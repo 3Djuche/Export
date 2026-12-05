@@ -13,7 +13,7 @@ often require an attribution line, which belongs here and, if the license asks f
 | `icons/window/loading.svg` | Busy pointer | | | |
 | `icons/window/all.svg` | All filter | | | |
 | `icons/window/sheet-metal.svg` | Sheet metal filter and type | | | |
-| `icons/notify/export-finished.svg` (rendered to `export-finished.ico`, built into the add-in) | Picture in the notification when an export finishes | [Flaticon](https://www.flaticon.com) | Flaticon Premium license (the author's subscription) | No |
+| `icons/notify/export-finished.ico` (built into the add-in; the Flaticon original isn't in the repository, as the license doesn't allow sharing it) | Picture in the notification when an export finishes | [Flaticon](https://www.flaticon.com) | Flaticon Premium license (the author's subscription) | No |
 
 Original artwork made for this project:
 
