@@ -7,6 +7,8 @@ DXF or DWG**, named and filed the way you set up.
 It has the same window, themes and settings style as [Auto Cut List](https://github.com/3Djuche/Auto-Cut-List), and the
 two work together: flat-pattern file names can use the Description that Auto Cut List writes to each cut-list item.
 
+![The Auto Export window with an assembly scanned](docs/images/main-window.png)
+
 **[Read the user guide](docs/user-guide.md)** for everything it does.
 
 ## What it does

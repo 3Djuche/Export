@@ -1,4 +1,10 @@
 using System;
+using System.Reflection;
+
+// Windows names the program by its description, in its notifications for one ("Auto Export", not the file name).
+[assembly: AssemblyTitle("Auto Export")]
+[assembly: AssemblyProduct("Auto Export")]
+[assembly: AssemblyVersion("0.1.0.0")]
 
 namespace AutoExport
 {

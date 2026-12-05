@@ -46,6 +46,7 @@ static partial class AddInTests
         Test("DXF: the laser check finds loose ends, lines cut twice and tiny pieces, and passes a good plate", ChecksForLaser);
         Test("PDF: drawings' PDFs (plain or with compressed objects) combine in order, with a bookmark each", CombinesPdfs);
         Test("a repeating export's next run: the next day, weekday or week, after now", RepeatsAtTheNextTime);
+        Test("a notification shows a folder's last three parts", ShortensFoldersForNotifications);
         Test("DXF: one export is enough when the model's bend lines show where the file's are", FinishesSingle);
         Test("DXF: one export is enough for a turned file when only one placement fits", FinishesSingleTurned);
         Test("DXF: one export isn't trusted when the bend lines could be outline edges; it asks for two", SingleFallsBack);

@@ -186,4 +186,11 @@ static partial class AddInTests
         Equal(null, Call("RepeatOf", "hourly"));
         Equal("every weekday", Call("SpokenRepeat", "weekdays"));
     }
+
+    static void ShortensFoldersForNotifications()
+    {
+        Equal("…\\Value Bag Flattener\\Exports\\DXF", Call("ShortFolder", @"C:\Users\me\My Drive\Projects\Value Bag Flattener\Exports\DXF"));
+        Equal("…\\Value Bag Flattener\\Exports\\DXF", Call("ShortFolder", @"C:\Users\me\My Drive\Projects\Value Bag Flattener\Exports\DXF\"));
+        Equal(@"C:\Jobs\Exports\DXF", Call("ShortFolder", @"C:\Jobs\Exports\DXF"));
+    }
 }

@@ -34,6 +34,8 @@ It opens where you last left it, at the size you left it. If that screen is gone
 
 ## The window
 
+![The main window with an assembly scanned: its parts, sub-assemblies and drawings, each with the formats it will be exported in](images/main-window.png)
+
 - **Toolbar:** the document being exported, **Refresh** (scan it again), **Every configuration** (parts only), **Open
   folder** and **Settings**.
 - **Filters:** All, Assemblies, Parts, Bodies, Sheet metal and Drawings, with **Checked only** and a search box.
@@ -194,6 +196,8 @@ The **Export** button says how many files it will write.
 
 There are four templates: parts and assemblies, bodies, drawings, and flat patterns. The extension is added for you.
 
+![Settings, Field reference page](images/settings-field-reference.png)
+
 | Field | Inserts |
 |---|---|
 | `{name}` | The file name, without its extension |
@@ -303,7 +307,13 @@ An assembly with sheet-metal parts has DXF, DWG and Drawing in its checklist too
   part name) and quantity, as for a part's own one file. SolidWorks can't put several parts in one DWG, so that's DXF
   only.
 
+A flat-pattern DXF, with its bend lines on their own layer and a note at each (Settings > Bend lines in DXF files):
+
+![A flat-pattern DXF of a torque arm, with its two bend lines in red and a note at each: DOWN 90° R0.125](images/flat-pattern-dxf.png)
+
 ## Batch export
+
+![The Batch export page, with the open documents and a folder to add](images/batch.png)
 
 **Batch...** (top right) exports several documents in one run: tick open parts and assemblies, and/or click **Add a
 folder...** to list the parts and assemblies in a folder (with its subfolders if you tick that; the Parts and
@@ -320,6 +330,8 @@ batch is done, the window goes back to the document it was on.
 ## Settings
 
 Click the gear button. Changes apply straight away; **Save settings** keeps them for next time.
+
+![Settings, Export options page, from the formats rows start with to what happens after exporting](images/settings-export-options.png)
 
 **Export options**
 
@@ -375,6 +387,8 @@ flat patterns before the laser, and show a notification when a background export
 or shaded with edges, shadows, glossy lighting, cartoon, perspective, and the part's SolidWorks colors. The first time
 Auto Export opens, it uses Auto Cut List's theme, font and preview settings.
 
+![Settings, Appearance page](images/settings-appearance.png)
+
 **Field reference:** the fields above.
 
 ## Presets
@@ -384,6 +398,8 @@ STEP". The Export bar shows the preset in use, and "(changed)" once you change s
 
 - **Save current settings as preset**, **Load**, **Rename** and **Delete** work on the list.
 - **Export to file** and **Import from file** move presets between computers.
+
+![Settings, Presets page](images/settings-presets.png)
 
 ## Exports in the background
 
@@ -404,6 +420,8 @@ its own, out of sight:
 - It's a second SolidWorks session while it runs. That's usually fine with a standalone license; a network license may
   take a second seat. If it can't run, tick **Export in my SolidWorks** (Settings > Export options > Where exports run).
 
+![The Exports page: nothing waiting, and three finished exports, one with Retry 14 failed](images/exports-page.png)
+
 **Exports...** (toolbar) lists what's running (with how far it is, and **Stop**), what's waiting (**Next**, or **At**
 its time, each with **Remove**), and how the last exports went: the files written, any that failed and why, and
 **Open folder**. **Run now** starts every waiting export straight away, the later ones included. An export with failures
@@ -413,7 +431,10 @@ now. The last 50 exports can be retried.
 
 When an export in the background finishes, a Windows notification says how it went (the same summary as the Exports
 page), and clicking it opens the export's folder. It's still in Windows' notification list while the background program
-is running (15 minutes after the last export). Turn it off under Settings > After exporting.
+is running (15 minutes after the last export). Long folders are shortened to their last three parts; the export's
+summary on the Exports page has the whole path. Turn it off under Settings > After exporting.
+
+![The Windows notification when an export finishes: Exported, with how many files, how long it took and where](images/notification.png)
 
 ### Later
 

@@ -114,6 +114,13 @@ namespace AutoExport
             return new DateTime(time.Year, time.Month, time.Day, time.Hour, time.Minute, 0);
         }
 
+        // "…\Value Bag Flattener\Exports\DXF": a folder's last three parts, for a notification.
+        internal static string ShortFolder(string folder)
+        {
+            var parts = folder.TrimEnd('\\').Split('\\');
+            return parts.Length <= 4 ? folder : "…\\" + String.Join("\\", parts, parts.Length - 3, 3);
+        }
+
         // A repeat the window chose: "daily", "weekdays", "weekly", or null for once.
         internal static string RepeatOf(string repeat)
         {
@@ -692,6 +699,8 @@ namespace AutoExport
                 bool ok = result.Error == null && result.Failed == 0 && (result.Message ?? "").IndexOf("before cutting", StringComparison.Ordinal) < 0;
                 string text = result.Error != null ? "Stopped: " + result.Error : result.Message;
                 if (repeat != null) text += " Next: " + SpokenWhen(RunTime(job.RunAt) ?? DateTime.Now, DateTime.Now) + ".";
+                // The folder's last three parts: a notification has room for a few lines, and clicking it opens the folder.
+                if (!String.IsNullOrEmpty(result.Folder) && text != null) text = text.Replace(result.Folder, ShortFolder(result.Folder));
                 NotifyFinished(result.Title, ok, text, result.Folder);
             }
         }
