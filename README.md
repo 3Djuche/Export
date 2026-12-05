@@ -99,7 +99,7 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | `worker/` | `Worker.cs`, built as `AutoExport.Worker.exe`: the background program that runs the export queue |
 | `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`, see below) |
 | `icons/window/` | The window's icons; Build copies them into `window/ui/icons` |
-| `icons/app/` | The program icon: `auto-export.svg` (master), `auto-export.png` and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
+| `icons/app/` | The program icon: `auto-export.svg` (master) and simplified versions for small sizes (`auto-export-medium.svg` for 30–64 px, `auto-export-small.svg` for 16–24 px), each with a 1024 px `.png`; and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
 | `icons/addin/` | The program icon as PNGs for the SolidWorks menu and Add-Ins list |
 | `scripts/` | The PowerShell scripts the .cmd files run |
 | `installer/` | The Inno Setup script (`AutoExport.iss`) |

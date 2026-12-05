@@ -136,6 +136,48 @@ fn cancel(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// The taskbar draws the window's icon. Tauri sets it from a single picture (32 px), which Windows stretches and
+/// blurs at 150% and 200% scaling. Loaded from the program's own icon (icon.ico, which tauri-build puts in the
+/// .exe as resource 32512), Windows can take the size drawn for the taskbar's size instead, as other programs do.
+#[cfg(windows)]
+fn use_resource_icon(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(instance: *mut c_void, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn SendMessageW(window: *mut c_void, message: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetDpiForWindow(window: *mut c_void) -> u32;
+        fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTSIZE: u32 = 0x40;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x80;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXSMICON: i32 = 49;
+    const APP_ICON: usize = 32512;
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    let hwnd = hwnd.0 as *mut c_void;
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let big = LoadImageW(module, APP_ICON as *const u16, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+        let small_size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd).max(96));
+        let small = LoadImageW(module, APP_ICON as *const u16, IMAGE_ICON, small_size, small_size, 0);
+        if !big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
+        }
+        if !small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
+        }
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -193,6 +235,8 @@ fn run() -> Result<(), String> {
                         let _ = window.maximize();
                     }
                 }
+                #[cfg(windows)]
+                use_resource_icon(&window);
                 let _ = window.set_always_on_top(on_top);
                 let _ = window.show();
                 let _ = window.set_focus();

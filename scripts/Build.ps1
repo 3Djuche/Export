@@ -16,7 +16,9 @@ $source = @(Get-ChildItem -LiteralPath (Join-Path $root 'addin') -Filter '*.cs' 
 $dll = Join-Path $out 'AutoExport.dll'
 $common = @('/nologo', '/target:library', '/platform:x64', '/optimize+', "/out:$dll",
     '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
-    '/reference:Microsoft.CSharp.dll', '/reference:System.IO.Compression.dll')
+    '/reference:Microsoft.CSharp.dll', '/reference:System.IO.Compression.dll',
+    # The finished-export notification's picture (addin\Notify.cs), built into the add-in.
+    "/resource:$(Join-Path $root 'icons\notify\export-finished.ico'),AutoExport.export-finished.ico")
 # Build SolidWorks' API types into the add-in (/link), so it doesn't depend on one SolidWorks version's interop
 # DLLs and keeps working after a SolidWorks upgrade. If this compiler can't, fall back to referencing them; the
 # installer then copies the ones the add-in needs next to it.

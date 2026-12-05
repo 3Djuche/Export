@@ -565,6 +565,7 @@ namespace AutoExport
         // that falls due in that time.
         public static int RunQueue(bool everything)
         {
+            UseNotificationIdentity();
             using (var mutex = new Mutex(false, QueueMutex))
             {
                 try { mutex.WaitOne(); }

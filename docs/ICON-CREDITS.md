@@ -13,9 +13,11 @@ often require an attribution line, which belongs here and, if the license asks f
 | `icons/window/loading.svg` | Busy pointer | | | |
 | `icons/window/all.svg` | All filter | | | |
 | `icons/window/sheet-metal.svg` | Sheet metal filter and type | | | |
+| `icons/notify/export-finished.svg` (rendered to `export-finished.ico`, built into the add-in) | Picture in the notification when an export finishes | | | |
 
 Original artwork made for this project:
 
 - `icons/window/part.svg`, `icons/window/assembly.svg`, `icons/window/body.svg` and `icons/window/drawing.svg` (the Parts, Assemblies, Bodies and Drawings filters and types).
-- The program icon, `icons/app/auto-export.svg`, rendered to `icons/app/auto-export.png`, and from that to
-  `icons/app/icon.ico` and `icons/addin/*.png` by `scripts/Generate-Icons.ps1`.
+- The program icon, `icons/app/auto-export.svg`, with simplified versions for small sizes
+  (`auto-export-medium.svg`, `auto-export-small.svg`), rendered to `icons/app/icon.ico` and `icons/addin/*.png` by
+  `scripts/Generate-Icons.ps1`.

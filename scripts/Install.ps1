@@ -47,6 +47,8 @@ if ($Uninstall) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
     if ((Test-Path -LiteralPath $destination) -and -not (Get-ChildItem -LiteralPath $destination -Force)) { Remove-Item -LiteralPath $destination }
+    # The name and icon for Auto Export's notifications (Notify.cs).
+    Remove-Item -LiteralPath 'HKCU:\Software\Classes\AppUserModelId\AutoExport.Notifications' -Recurse -ErrorAction SilentlyContinue
     # The scheduled task for exports set for later, if the add-in made one.
     & schtasks.exe /Query /TN 'Auto Export scheduled' *> $null
     if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN 'Auto Export scheduled' /F | Out-Null }

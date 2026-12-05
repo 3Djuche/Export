@@ -76,6 +76,8 @@ Filename: "{#GuideUrl}"; Description: "Open the user guide"; Flags: postinstall 
 [UninstallRun]
 ; The scheduled task for exports set for later (created by the add-in).
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export scheduled"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteScheduledTask"
+; The name and icon for Auto Export's notifications (set by the background program).
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Classes\AppUserModelId\AutoExport.Notifications"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteNotificationName"
 
 [Messages]
 FinishedLabel=Auto Export is installed. Open SolidWorks and choose Tools > Auto Export > Export Files.%n%nIf it isn't there, check Auto Export under Tools > Add-Ins.
