@@ -118,6 +118,9 @@ function handlePush(message) {
         indexRows();
         checked.clear();
         focusedKey = null;
+    } else if (message.document && scan.document && message.document !== scan.document && !busy) {
+        selectDocument(message.document);
+        return;
     }
     renderDocuments();
     if (!$("#batch-panel").hidden) renderBatch();

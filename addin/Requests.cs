@@ -40,8 +40,9 @@ namespace AutoExport
             // Export: how many of the scanned assembly are being built (quantities are multiplied by it), and for the
             // report, the window's details of each output (see ReportColumns).
             public int BuildQuantity { get; set; }
-            // Batch: a file to open, and whether a folder's subfolders are listed too.
+            // Batch: a file to open, a list of files to queue directly for the background worker, and whether a folder's subfolders are listed too.
             public string Path { get; set; }
+            public string[] Paths { get; set; }
             public bool Subfolders { get; set; }
             public string[][] Report { get; set; }
             // Export: when to run it ("now", or a local time such as "2026-12-03T17:00:00"); Exports page: a job's id.
@@ -117,6 +118,9 @@ namespace AutoExport
                         return;
                     case "closeFile":
                         Reply(current, CloseBatchFile(current, message.DocumentKey));
+                        return;
+                    case "batchQueue":
+                        Reply(current, EnqueueBatchFiles(message.Paths, settings, message.BuildQuantity));
                         return;
                     case "selectDocument":
                     {

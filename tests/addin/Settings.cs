@@ -136,6 +136,55 @@ static partial class AddInTests
             True(!(bool)Call("SavesSettings", action), action + " doesn't save");
     }
 
+    static void ViewDxfDwgFormats()
+    {
+        var type = Nested("ExportSettings");
+        var raw = Activator.CreateInstance(type, true);
+        Set(raw, "AssemblyFormats", "step,3dpdf,view_dxf,view_dwg");
+        Set(raw, "PartFormats", "3dpdf,view_dxf,view_dwg");
+        Set(raw, "SheetFormats", "step,3dpdf,view_dxf,dxf");
+        Set(raw, "BodyFormats", "3dpdf,view_dwg,dxf");
+        var clean = Invoke(raw, "Clean");
+        Equal("step,3dpdf,view_dxf,view_dwg", Get(clean, "AssemblyFormats"));
+        Equal("3dpdf,view_dxf,view_dwg", Get(clean, "PartFormats"));
+        Equal("step,3dpdf,view_dxf,dxf", Get(clean, "SheetFormats"));
+        Equal("3dpdf,view_dwg,dxf", Get(clean, "BodyFormats"));
+
+        var outputType = Nested("Output");
+        var rowType = Nested("Row");
+        var asmRow = Activator.CreateInstance(rowType, true);
+        SetField(asmRow, "Kind", "assembly");
+        SetField(asmRow, "Title", "Frame.SLDASM");
+        var partRow = Activator.CreateInstance(rowType, true);
+        SetField(partRow, "Kind", "part");
+        SetField(partRow, "Title", "Bracket.SLDPRT");
+
+        var dxfOut = Activator.CreateInstance(outputType, true);
+        Set(dxfOut, "Kind", "model");
+        Set(dxfOut, "Format", "view_dxf");
+        Set(dxfOut, "File", @"C:\Jobs\Exports\2D DXF\Frame.dxf");
+        Equal(@"C:\Jobs\Exports\2D DXF\Frame.dxf", Call("ValidateOutput", dxfOut, asmRow));
+
+        var dwgOut = Activator.CreateInstance(outputType, true);
+        Set(dwgOut, "Kind", "body");
+        Set(dwgOut, "Format", "view_dwg");
+        Set(dwgOut, "Item", "Body1");
+        Set(dwgOut, "File", @"C:\Jobs\Exports\2D DWG\Bracket_Body1.dwg");
+        Equal(@"C:\Jobs\Exports\2D DWG\Bracket_Body1.dwg", Call("ValidateOutput", dwgOut, partRow));
+
+        var badOut = Activator.CreateInstance(outputType, true);
+        Set(badOut, "Kind", "model");
+        Set(badOut, "Format", "view_dxf");
+        Set(badOut, "File", @"C:\Jobs\Exports\2D DXF\Frame.dwg");
+        Throws(() => Call("ValidateOutput", badOut, asmRow), "wrong extension");
+
+        var pdfOut = Activator.CreateInstance(outputType, true);
+        Set(pdfOut, "Kind", "model");
+        Set(pdfOut, "Format", "3dpdf");
+        Set(pdfOut, "File", @"C:\Jobs\Exports\3D PDF\Frame.pdf");
+        Equal(@"C:\Jobs\Exports\3D PDF\Frame.pdf", Call("ValidateOutput", pdfOut, asmRow));
+    }
+
     // ---------- DXF ----------
 
     // An outline (a 6 x 4 rectangle) and, in the "with" file, two bend lines across it at x = 2 and x = 4.

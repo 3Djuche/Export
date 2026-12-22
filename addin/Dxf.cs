@@ -24,6 +24,11 @@ namespace AutoExport
         public double NoteHeight = 3;
         // {direction} {angle} {radius}; "°" is written as the DXF degree code.
         public string NoteFormat = "{direction} {angle}° R{radius}";
+        // Optional separate layer, color, and linetype for DOWN bends.
+        public bool SplitDirection;
+        public string DownLayer = "BEND_DOWN";
+        public int DownColor = 2;
+        public string DownLinetype = "DASHED";
     }
 
     // One bend line of the flat pattern as SolidWorks reports it: its ends (meters, in the flat pattern's sketch), and
@@ -89,19 +94,33 @@ namespace AutoExport
         private static readonly Encoding Bytes = Encoding.GetEncoding(28591);
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
+        // Single-entry thread-local cache of the most recently written DXF document so Check/Combine avoid re-parsing it.
+        [ThreadStatic] private static string lastDocPath;
+        [ThreadStatic] private static Document lastDoc;
+
         private static Document Read(string path)
         {
-            var text = File.ReadAllText(path, Bytes);
-            if (text.StartsWith("AutoCAD Binary DXF", StringComparison.Ordinal))
-                throw new InvalidOperationException("SolidWorks wrote a binary DXF, which can't be finished; turn off binary DXF in its export options.");
-            var lines = text.Replace("\r\n", "\n").Split('\n');
+            string full = Path.GetFullPath(path);
+            if (lastDoc != null && String.Equals(lastDocPath, full, StringComparison.OrdinalIgnoreCase))
+                return lastDoc;
             var pairs = new List<Pair>();
-            for (int i = 0; i + 1 < lines.Length; i += 2)
+            using (var reader = new StreamReader(path, Bytes))
             {
-                int code;
-                if (!Int32.TryParse(lines[i].Trim(), NumberStyles.Integer, Invariant, out code))
-                    throw new InvalidOperationException("The DXF couldn't be read (line " + (i + 1) + ").");
-                pairs.Add(new Pair(lines[i], code, lines[i + 1]));
+                string codeLine = reader.ReadLine();
+                if (codeLine != null && codeLine.StartsWith("AutoCAD Binary DXF", StringComparison.Ordinal))
+                    throw new InvalidOperationException("SolidWorks wrote a binary DXF, which can't be finished; turn off binary DXF in its export options.");
+                int lineNumber = 1;
+                while (codeLine != null)
+                {
+                    string valueLine = reader.ReadLine();
+                    if (valueLine == null) break;
+                    int code;
+                    if (!Int32.TryParse(codeLine.Trim(), NumberStyles.Integer, Invariant, out code))
+                        throw new InvalidOperationException("The DXF couldn't be read (line " + lineNumber + ").");
+                    pairs.Add(new Pair(codeLine, code, valueLine));
+                    codeLine = reader.ReadLine();
+                    lineNumber += 2;
+                }
             }
             var document = new Document();
             int index = 0;
@@ -153,6 +172,8 @@ namespace AutoExport
                 if (section.End != null) add(section.End);
             }
             File.WriteAllText(path, text.ToString(), Bytes);
+            lastDocPath = Path.GetFullPath(path);
+            lastDoc = document;
         }
 
         private static string HeaderValue(Document document, string variable)

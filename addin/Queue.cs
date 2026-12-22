@@ -9,6 +9,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
 namespace AutoExport
 {
     // The list of exports (%LOCALAPPDATA%\AutoExport\queue). Export (and Batch) add a job to run now, or at a
@@ -68,6 +71,8 @@ namespace AutoExport
         private static string QueueFolder() { return Path.Combine(AppDataFolder(), "queue"); }
         private static string DoneFolder() { return Path.Combine(QueueFolder(), "done"); }
         private static string RunningFile() { return Path.Combine(QueueFolder(), "running.json"); }
+        private static string RunAllFile() { return Path.Combine(QueueFolder(), "run-all"); }
+        private static string QuitWorkerFile() { return Path.Combine(QueueFolder(), "quit"); }
 
         private static string NowText() { return DateTime.Now.ToString("s", CultureInfo.InvariantCulture); }
 
@@ -226,8 +231,7 @@ namespace AutoExport
             int files = (message.Outputs ?? new Output[0]).Length;
             return new {
                 type = "queued", id, later = false,
-                message = String.Join(" ", notes.Concat(new[] { "Exporting " + Plural(files, "file") + " in the background. You can keep working in SolidWorks." })),
-                warning = (string)null
+                message = String.Join(" ", notes.Concat(new[] { "Exporting " + Plural(files, "file") + " in the background. You can keep working in SolidWorks." }))
             };
         }
 
@@ -244,13 +248,75 @@ namespace AutoExport
             }
             int files = (message.Outputs ?? new Output[0]).Length;
             string repeat = RepeatOf(message.Repeat);
+            if (warning != null) current.Warnings.Add(warning);
             return new {
                 type = "queued", id, later = true,
                 message = String.Join(" ", notes.Concat(new[] { Plural(files, "file") + " from " + current.DocumentTitle + " will export at " +
                     SpokenWhen(time, DateTime.Now) + (repeat == null ? "" : " and then " + SpokenRepeat(repeat) + " at that time") +
-                    ", in the background. Exports shows what's waiting." })),
-                warning
+                    ", in the background. Exports shows what's waiting." }))
             };
+        }
+
+        // Queues batch files directly for the background worker with Replan = true so each document is opened and
+        // scanned once out of sight instead of first in the user's SolidWorks.
+        private object EnqueueBatchFiles(string[] paths, ExportSettings settings, int buildQuantity)
+        {
+            var list = (paths ?? new string[0]).Where(p => !String.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (list.Count == 0) throw new InvalidOperationException("No documents were chosen for the batch export.");
+            string swExe = SolidWorksProgram(app == null ? null : app.GetExecutablePath());
+            int build = Math.Max(1, Math.Min(100000, buildQuantity));
+            bool includeDrawings = !String.IsNullOrWhiteSpace(settings.DrawingFormats);
+            var cleanSettings = settings.Clean();
+            var serializer = Serializer();
+            var queued = new List<object>();
+            var notes = new List<string>();
+            int added = 0;
+            Directory.CreateDirectory(QueueFolder());
+            foreach (var rawPath in list)
+            {
+                if (!File.Exists(rawPath))
+                {
+                    queued.Add(new { path = rawPath, title = Path.GetFileName(rawPath), ok = false, message = "File not found." });
+                    continue;
+                }
+                // Save if the document happens to be open with unsaved edits (unless read-only or only touched by cut-list scan).
+                try
+                {
+                    var openDoc = app == null ? null : app.GetOpenDocumentByName(rawPath) as IModelDoc2;
+                    if (openDoc != null && openDoc.GetSaveFlag())
+                    {
+                        string title = openDoc.GetTitle();
+                        if (!CutListsBuilt.Contains(title))
+                        {
+                            if (openDoc.IsOpenedReadOnly())
+                                notes.Add(title + " is open read-only, so its unsaved changes aren't in the export.");
+                            else
+                            {
+                                int errors = 0, warnings = 0;
+                                if (!openDoc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
+                                    notes.Add("Couldn't save " + title + " (error " + errors + "); exporting what's on disk.");
+                            }
+                        }
+                    }
+                }
+                catch (Exception) { }
+                var job = new BackgroundJob {
+                    SolidWorks = swExe, Document = rawPath, Configuration = "", Settings = cleanSettings,
+                    Outputs = new Output[0], Build = build, Report = null,
+                    Title = Path.GetFileName(rawPath), Queued = NowText(), RunAt = "now",
+                    Replan = true, IncludeDrawings = includeDrawings
+                };
+                string id = NewJobId();
+                File.WriteAllText(JobFile(id), serializer.Serialize(job), new UTF8Encoding(false));
+                queued.Add(new { path = rawPath, title = Path.GetFileName(rawPath), ok = true, id });
+                added++;
+            }
+            if (added > 0) StartBackground(false);
+            string summary = added == 0 ? "No documents could be added to the exports."
+                : added + " of " + list.Count + (list.Count == 1 ? " document" : " documents") +
+                  " added to the exports, which run one after another in the background (Exports shows how they go).";
+            if (notes.Count > 0) summary += " " + String.Join(" ", notes);
+            return new { type = "batchQueued", added, results = queued, message = summary };
         }
 
         // Starts the background program: --now runs the jobs that are due, --all every waiting job. If one is
@@ -263,8 +329,24 @@ namespace AutoExport
             });
         }
 
+        // Pre-warms the background worker + SolidWorks instance when the window opens so the first export starts immediately.
+        private void StartWarmBackground()
+        {
+            if (QueueRunning()) return;
+            try
+            {
+                string executable = WorkerPath();
+                string swExe = SolidWorksProgram(app == null ? null : app.GetExecutablePath());
+                string args = String.IsNullOrEmpty(swExe) ? "--warm" : "--warm \"" + swExe + "\"";
+                Process.Start(new ProcessStartInfo(executable, args) {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(executable)
+                });
+            }
+            catch (Exception) { }
+        }
+
         // Tells the window how job `id` goes: its progress while it runs, then its answer. On a thread of its own,
-        // reading the list's files, until the job is done or the window closes.
+        // watching the queue folder (with a 1 s timeout fallback for exit/startup checks) until the job is done or the window closes.
         private static void FollowJob(Session current, string id)
         {
             new Thread(() => {
@@ -274,49 +356,77 @@ namespace AutoExport
                 Action<object> push = message => {
                     try { lock (current.InputLock) current.Input.WriteLine(serializer.Serialize(message)); } catch (Exception) { }
                 };
-                while (true)
+                using (var changed = new AutoResetEvent(false))
                 {
-                    Thread.Sleep(1000);
-                    try { if (current.Process == null || current.Process.HasExited) return; } catch (Exception) { return; }
-                    if (File.Exists(DoneFile(id)))
+                    FileSystemWatcher watcher = null;
+                    try
                     {
-                        JobResult result = null;
-                        for (int attempt = 0; attempt < 5 && result == null; attempt++)
+                        string folder = QueueFolder();
+                        Directory.CreateDirectory(folder);
+                        watcher = new FileSystemWatcher(folder) {
+                            IncludeSubdirectories = true,
+                            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+                        };
+                        FileSystemEventHandler signal = (s, e) => changed.Set();
+                        RenamedEventHandler signalRenamed = (s, e) => changed.Set();
+                        watcher.Created += signal;
+                        watcher.Changed += signal;
+                        watcher.Deleted += signal;
+                        watcher.Renamed += signalRenamed;
+                        watcher.EnableRaisingEvents = true;
+                    }
+                    catch (Exception) { watcher = null; }
+                    try
+                    {
+                        while (true)
                         {
-                            try { result = serializer.Deserialize<JobResult>(File.ReadAllText(DoneFile(id))); }
-                            catch (Exception) { Thread.Sleep(300); }
+                            try { if (current.Process == null || current.Process.HasExited) return; } catch (Exception) { return; }
+                            if (File.Exists(DoneFile(id)))
+                            {
+                                JobResult result = null;
+                                for (int attempt = 0; attempt < 5 && result == null; attempt++)
+                                {
+                                    try { result = serializer.Deserialize<JobResult>(File.ReadAllText(DoneFile(id))); }
+                                    catch (Exception) { Thread.Sleep(150); }
+                                }
+                                object answer = null;
+                                try { if (result != null && result.Answer != null) answer = serializer.DeserializeObject(result.Answer); } catch (Exception) { }
+                                push(new { type = "finished", push = true, id,
+                                    answer = answer ?? new { type = "error", message = result != null && result.Error != null
+                                        ? "The export stopped: " + result.Error : "The export stopped before it finished; export.log says where." } });
+                                return;
+                            }
+                            if (!File.Exists(JobFile(id)))
+                            {
+                                changed.WaitOne(1000);   // just finished: the result is being written
+                                if (File.Exists(DoneFile(id))) continue;
+                                push(new { type = "finished", push = true, id, answer = new { type = "error", message = "The export was stopped before it started." } });
+                                return;
+                            }
+                            RunningJob running = null;
+                            try { if (File.Exists(RunningFile())) running = serializer.Deserialize<RunningJob>(File.ReadAllText(RunningFile())); }
+                            catch (Exception) { }
+                            object progress;
+                            if (running != null && running.Id == id)
+                                progress = new { type = "progress", push = true, id, done = running.Done, total = running.Total, text = running.Text };
+                            else if (!QueueRunning() && started.Elapsed > TimeSpan.FromSeconds(60))
+                            {
+                                // Nothing is running it: the background program didn't start, or ended early.
+                                push(new { type = "finished", push = true, id, answer = new { type = "error",
+                                    message = "The background export didn't start. It's still in the list: open Exports and choose Run now." } });
+                                return;
+                            }
+                            else progress = new { type = "progress", push = true, id, done = 0, total = 0,
+                                text = running != null ? "Waiting for the export before it (" + running.Title + ") to finish..." : "Starting the background export..." };
+                            string said = serializer.Serialize(progress);
+                            if (said != last) { push(progress); last = said; }
+                            changed.WaitOne(1000);
                         }
-                        object answer = null;
-                        try { if (result != null && result.Answer != null) answer = serializer.DeserializeObject(result.Answer); } catch (Exception) { }
-                        push(new { type = "finished", push = true, id,
-                            answer = answer ?? new { type = "error", message = result != null && result.Error != null
-                                ? "The export stopped: " + result.Error : "The export stopped before it finished; export.log says where." } });
-                        return;
                     }
-                    if (!File.Exists(JobFile(id)))
+                    finally
                     {
-                        Thread.Sleep(1500);   // just finished: the result is being written
-                        if (File.Exists(DoneFile(id))) continue;
-                        push(new { type = "finished", push = true, id, answer = new { type = "error", message = "The export was stopped before it started." } });
-                        return;
+                        if (watcher != null) watcher.Dispose();
                     }
-                    RunningJob running = null;
-                    try { if (File.Exists(RunningFile())) running = serializer.Deserialize<RunningJob>(File.ReadAllText(RunningFile())); }
-                    catch (Exception) { }
-                    object progress;
-                    if (running != null && running.Id == id)
-                        progress = new { type = "progress", push = true, id, done = running.Done, total = running.Total, text = running.Text };
-                    else if (!QueueRunning() && started.Elapsed > TimeSpan.FromSeconds(60))
-                    {
-                        // Nothing is running it: the background program didn't start, or ended early.
-                        push(new { type = "finished", push = true, id, answer = new { type = "error",
-                            message = "The background export didn't start. It's still in the list: open Exports and choose Run now." } });
-                        return;
-                    }
-                    else progress = new { type = "progress", push = true, id, done = 0, total = 0,
-                        text = running != null ? "Waiting for the export before it (" + running.Title + ") to finish..." : "Starting the background export..." };
-                    string said = serializer.Serialize(progress);
-                    if (said != last) { push(progress); last = said; }
                 }
             }) { IsBackground = true, Name = "Auto Export follower" }.Start();
         }
@@ -338,12 +448,18 @@ namespace AutoExport
         private static string RunningJobId()
         {
             if (!QueueRunning()) return null;
-            try
+            for (int attempt = 0; attempt < 5; attempt++)
             {
-                var running = Serializer().Deserialize<RunningJob>(File.ReadAllText(RunningFile()));
-                return running == null ? null : running.Id;
+                try
+                {
+                    if (!File.Exists(RunningFile())) return null;
+                    var running = Serializer().Deserialize<RunningJob>(File.ReadAllText(RunningFile()));
+                    return running == null ? null : running.Id;
+                }
+                catch (IOException) { Thread.Sleep(50); }
+                catch (Exception) { return null; }
             }
-            catch (Exception) { return null; }
+            return null;
         }
 
         // A waiting job's RunAt: "now" or its time (RunTime reads it).
@@ -483,7 +599,11 @@ namespace AutoExport
         private object RunAllNow()
         {
             if (QueuedJobs().Length == 0) throw new InvalidOperationException("Nothing is waiting. Check files in the main window and click Export.");
-            StartBackground(true);
+            if (QueueRunning())
+            {
+                try { Directory.CreateDirectory(QueueFolder()); File.WriteAllText(RunAllFile(), ""); } catch (Exception) { }
+            }
+            else StartBackground(true);
             return QueueList("Started. SolidWorks takes a minute or two to start in the background.");
         }
 
@@ -491,22 +611,30 @@ namespace AutoExport
         // waking the computer); with none waiting, removes it.
         private static void ScheduleExports()
         {
-            int exit;
-            var times = QueuedJobs().Select(file => RunTime(RunAtOf(file))).Where(time => time != null)
-                .Select(time => time.Value).Where(time => time > DateTime.Now).Distinct().OrderBy(time => time).Take(48).ToList();
-            if (times.Count == 0)
+            using (var mutex = new Mutex(false, @"Local\AutoExport.Schedule"))
             {
-                if (TaskScheduled()) Schtasks("/Delete /TN \"" + ScheduledTaskName + "\" /F", out exit);
-                return;
+                try { mutex.WaitOne(10000); } catch (AbandonedMutexException) { }
+                try
+                {
+                    int exit;
+                    var times = QueuedJobs().Select(file => RunTime(RunAtOf(file))).Where(time => time != null)
+                        .Select(time => time.Value).Where(time => time > DateTime.Now).Distinct().OrderBy(time => time).Take(48).ToList();
+                    if (times.Count == 0)
+                    {
+                        if (TaskScheduled()) Schtasks("/Delete /TN \"" + ScheduledTaskName + "\" /F", out exit);
+                        return;
+                    }
+                    string worker = WorkerPath();
+                    string user = System.Environment.UserDomainName + "\\" + System.Environment.UserName;
+                    Directory.CreateDirectory(QueueFolder());
+                    string xmlFile = Path.Combine(QueueFolder(), "task-" + Guid.NewGuid().ToString("N") + ".xml");
+                    File.WriteAllText(xmlFile, TaskXml(worker, times, user), Encoding.Unicode);
+                    string said = Schtasks("/Create /TN \"" + ScheduledTaskName + "\" /XML \"" + xmlFile + "\" /F", out exit);
+                    try { File.Delete(xmlFile); } catch (Exception) { }
+                    if (exit != 0) throw new InvalidOperationException(said.Length > 0 ? said : "schtasks ended with " + exit);
+                }
+                finally { try { mutex.ReleaseMutex(); } catch (Exception) { } }
             }
-            string worker = WorkerPath();
-            string user = System.Environment.UserDomainName + "\\" + System.Environment.UserName;
-            Directory.CreateDirectory(QueueFolder());
-            string xmlFile = Path.Combine(QueueFolder(), "task.xml");
-            File.WriteAllText(xmlFile, TaskXml(worker, times, user), Encoding.Unicode);
-            string said = Schtasks("/Create /TN \"" + ScheduledTaskName + "\" /XML \"" + xmlFile + "\" /F", out exit);
-            try { File.Delete(xmlFile); } catch (Exception) { }
-            if (exit != 0) throw new InvalidOperationException(said.Length > 0 ? said : "schtasks ended with " + exit);
         }
 
         internal static string TaskXml(string worker, IEnumerable<DateTime> times, string user)
@@ -547,9 +675,14 @@ namespace AutoExport
             };
             using (var process = Process.Start(info))
             {
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
+                var error = new StringBuilder();
+                var output = new StringBuilder();
+                process.OutputDataReceived += (sender, args) => { if (args.Data != null) lock (output) output.AppendLine(args.Data); };
+                process.ErrorDataReceived += (sender, args) => { if (args.Data != null) lock (error) error.AppendLine(args.Data); };
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
                 if (!process.WaitForExit(30000)) { try { process.Kill(); } catch (Exception) { } exit = -1; return "schtasks didn't answer."; }
+                process.WaitForExit();
                 exit = process.ExitCode;
                 return (error + " " + output).Trim().Replace("ERROR: ", "");
             }
@@ -559,17 +692,27 @@ namespace AutoExport
         // In the background program (AutoExport.Worker.exe)
         // ---------------------------------------------------------------------------------------------------------
 
-        // The background program's work (AutoExport.Worker.exe --now / --due, or --all for Run now): runs the waiting
-        // jobs, oldest first: the ones due (to run now, or their time has come), or with `everything` all of them.
+        // The background program's work (AutoExport.Worker.exe --now / --due, --all for Run now, or --warm to pre-start SolidWorks):
+        // runs the waiting jobs, oldest first: the ones due (to run now, or their time has come), or with `everything` all of them.
         // Waits its turn if another is running. Keeps its SolidWorks for KeepWarm after the last job, taking any job
         // that falls due in that time.
-        public static int RunQueue(bool everything)
+        public static int RunQueue(bool everything, string warmExecutable = null)
         {
             UseNotificationIdentity();
+            bool warmOnly = !String.IsNullOrEmpty(warmExecutable);
             using (var mutex = new Mutex(false, QueueMutex))
             {
-                try { mutex.WaitOne(); }
-                catch (AbandonedMutexException) { }   // a background program that ended without letting go: its turn is over
+                // Pre-warming exits immediately if another worker already owns the queue.
+                if (warmOnly)
+                {
+                    try { if (!mutex.WaitOne(0)) return 0; }
+                    catch (AbandonedMutexException) { }
+                }
+                else
+                {
+                    try { mutex.WaitOne(); }
+                    catch (AbandonedMutexException) { }   // a background program that ended without letting go: its turn is over
+                }
                 try
                 {
                     // SolidWorks turns calls away while it's busy; the filter has them tried again (Background.cs).
@@ -579,12 +722,39 @@ namespace AutoExport
                     var over = new ManualResetEvent(false);
                     addIn.WatchBackgroundSolidWorks(over);
                     var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var runNow = everything ? new HashSet<string>(QueuedJobs(), StringComparer.OrdinalIgnoreCase) : null;
+                    try { if (File.Exists(RunAllFile())) File.Delete(RunAllFile()); } catch (Exception) { }
+                    if (warmOnly && addIn.backgroundSolidWorks == null)
+                    {
+                        try
+                        {
+                            ExportLog.Start("Pre-warming background SolidWorks");
+                            addIn.backgroundSolidWorks = addIn.StartSolidWorks(warmExecutable);
+                            addIn.backgroundParts = 0;
+                        }
+                        catch (Exception error)
+                        {
+                            ExportLog.Note("Pre-warm skipped: " + error.Message);
+                        }
+                        finally { ExportLog.FlushAndClose(); }
+                    }
                     var idle = Stopwatch.StartNew();
                     try
                     {
                         while (true)
                         {
-                            string next = QueuedJobs().FirstOrDefault(file => !tried.Contains(file) && (everything || Due(file)));
+                            if (File.Exists(QuitWorkerFile()))
+                            {
+                                try { File.Delete(QuitWorkerFile()); } catch (Exception) { }
+                                break;
+                            }
+                            if (File.Exists(RunAllFile()))
+                            {
+                                try { File.Delete(RunAllFile()); } catch (Exception) { }
+                                if (runNow == null) runNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var file in QueuedJobs()) runNow.Add(file);
+                            }
+                            string next = QueuedJobs().FirstOrDefault(file => !tried.Contains(file) && ((runNow != null && runNow.Contains(file)) || Due(file)));
                             if (next != null)
                             {
                                 tried.Add(next);
@@ -622,7 +792,14 @@ namespace AutoExport
             var lastWritten = Stopwatch.StartNew();
             Action<bool> writeRunning = always => {
                 if (!always && lastWritten.Elapsed < TimeSpan.FromMilliseconds(750)) return;
-                try { File.WriteAllText(RunningFile(), serializer.Serialize(running), new UTF8Encoding(false)); } catch (Exception) { }
+                try
+                {
+                    string temporary = RunningFile() + ".tmp";
+                    File.WriteAllText(temporary, serializer.Serialize(running), new UTF8Encoding(false));
+                    File.Copy(temporary, RunningFile(), true);
+                    try { File.Delete(temporary); } catch (Exception) { }
+                }
+                catch (Exception) { }
                 lastWritten.Restart();
             };
             try
@@ -688,6 +865,7 @@ namespace AutoExport
                     var next = NextRun(last, repeat, DateTime.Now);
                     job.RunAt = next.ToString(RunAtFormat, CultureInfo.InvariantCulture);
                     job.Queued = NowText();
+                    job.Replan = true;
                     File.WriteAllText(JobFile(NewJobId()), serializer.Serialize(job), new UTF8Encoding(false));
                     ExportLog.Note("It repeats " + SpokenRepeat(repeat) + "; next at " + next.ToString("ddd yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ".");
                     ScheduleExports();

@@ -101,6 +101,8 @@ namespace AutoExport
                 { "BendStyling", settings.BendStyling }, { "BendLayer", settings.BendLayer }, { "BendColor", settings.BendColor },
                 { "BendLinetype", settings.BendLinetype }, { "BendLineweight", settings.BendLineweight },
                 { "BendNotes", settings.BendNotes }, { "BendNoteHeight", settings.BendNoteHeight }, { "BendNoteFormat", settings.BendNoteFormat },
+                { "BendSplitDirection", settings.BendSplitDirection }, { "BendDownLayer", settings.BendDownLayer },
+                { "BendDownColor", settings.BendDownColor }, { "BendDownLinetype", settings.BendDownLinetype },
                 { "LabelCombined", settings.LabelCombined }, { "PlateFlats", settings.PlateFlats },
                 { "FormatOptions", settings.FormatOptions == null ? new SortedDictionary<string, int>()
                     : new SortedDictionary<string, int>(settings.FormatOptions, StringComparer.Ordinal) },
@@ -112,33 +114,63 @@ namespace AutoExport
         // Each file's saved date and size, in a stable order; a missing file says so.
         internal static string FileStamps(IEnumerable<string> paths)
         {
+            return FileStampsCached(paths, null);
+        }
+
+        internal static string FileStampsCached(IEnumerable<string> paths, Dictionary<string, string> cache)
+        {
             var parts = new List<string>();
             var distinct = paths.Where(path => !String.IsNullOrEmpty(path)).GroupBy(path => path.ToLowerInvariant()).OrderBy(group => group.Key, StringComparer.Ordinal);
             foreach (var group in distinct)
             {
+                string cached;
+                if (cache != null && cache.TryGetValue(group.Key, out cached))
+                {
+                    parts.Add(cached);
+                    continue;
+                }
                 var info = new FileInfo(group.FirstOrDefault(File.Exists) ?? group.First());
-                parts.Add(group.Key + "|" + (info.Exists ? info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "|" +
-                    info.Length.ToString(CultureInfo.InvariantCulture) : "missing"));
+                string stamp = group.Key + "|" + (info.Exists ? info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "|" +
+                    info.Length.ToString(CultureInfo.InvariantCulture) : "missing");
+                if (cache != null) cache[group.Key] = stamp;
+                parts.Add(stamp);
             }
             return String.Join("\n", parts);
         }
 
         // One file's stamp: what it's made from, the content settings, and which of the row's files it is.
-        internal static string Stamp(string sources, string contentSettings, string kind, string format, string item)
+        internal static string Stamp(string sources, string contentSettings, string kind, string format, string item,
+            string configuration = "", int quantity = 0)
         {
             using (var sha = SHA1.Create())
             {
-                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(sources + "\n#" + contentSettings + "\n#" + kind + "|" + format + "|" + (item ?? "")));
+                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(sources + "\n#" + contentSettings + "\n#" + kind + "|" + format + "|" +
+                    (item ?? "") + "|" + (configuration ?? "") + "|" + quantity.ToString(CultureInfo.InvariantCulture)));
                 return BitConverter.ToString(bytes).Replace("-", "");
             }
         }
 
-        // The files a row's (or drawing's) files are made from.
-        private static List<string> SourceFiles(Session current, Row row, DrawingRow drawing)
+        private List<string> CachedDrawingReferences(string path)
         {
+            if (String.IsNullOrEmpty(path)) return new List<string>();
+            List<string> cached;
+            if (drawingReferencesCache.TryGetValue(path, out cached)) return cached;
+            cached = DrawingReferences(path);
+            drawingReferencesCache[path] = cached;
+            return cached;
+        }
+
+        // The files a row's (or drawing's) files are made from.
+        private List<string> SourceFiles(Session current, Row row, DrawingRow drawing)
+        {
+            string rowKey = drawing != null ? drawing.Key : (row == null ? null : row.Key);
+            List<string> precomputed;
+            if (current.DirectSources != null && !String.IsNullOrEmpty(rowKey) && current.DirectSources.TryGetValue(rowKey, out precomputed))
+                return precomputed;
             string document = SafePath(current.Document);
-            var everything = new Func<List<string>>(() => current.Rows.Values.Where(other => !other.Virtual).Select(other => other.Path)
-                .Concat(new[] { document }).ToList());
+            Func<List<string>> everything = () => current.Rows.Values.Where(other => !other.Virtual).Select(other => other.Path)
+                .Concat(new[] { document })
+                .Concat(String.IsNullOrEmpty(document) ? (IEnumerable<string>)new string[0] : CachedDrawingReferences(document)).ToList();
             if (drawing != null)
             {
                 var models = drawing.Models.Select(key => { Row model; return current.Rows.TryGetValue(key, out model) ? model : null; })
@@ -148,7 +180,8 @@ namespace AutoExport
                 return models.Select(model => model.Virtual ? document : model.Path).Concat(new[] { drawing.Path }).ToList();
             }
             if (row.Kind == "assembly") return everything();
-            return new List<string> { row.Virtual ? document : row.Path };
+            if (row.Virtual) return new List<string> { document };
+            return new[] { row.Path }.Concat(CachedDrawingReferences(row.Path)).ToList();
         }
 
         // Whether the row's model (or, for an assembly, the scanned document) has changes not yet saved: in the user's

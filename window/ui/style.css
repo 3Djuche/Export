@@ -305,11 +305,9 @@ button.icon-button img { width: 18px; height: 18px; display: block; }
 #shape-filters { flex-wrap: wrap; row-gap: 4px; }
 
 /* ---- Auto Export ---- */
-.col-name { width: 19%; }
+.col-name { width: auto; }
 .table-pane .col-category { width: 124px; }
-.col-config { width: 10%; }
-.col-files { width: auto; }
-.col-notes { width: 92px; }
+.col-config { width: 92px; }
 #rows tr { cursor: default; }
 #rows tr:hover td { background: var(--hover); }
 #rows tr.focused td { background: var(--selected); }
@@ -372,6 +370,27 @@ progress#progress { width: 100%; height: 8px; margin-top: 4px; accent-color: var
 .format-menu-group label.check { white-space: normal; }
 .format-menu-note { margin: 0; font-size: 11px; }
 .format-menu-buttons { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--chrome-edge); }
+
+/* Format category tab columns integrated directly into the table header. */
+.col-format-tab {
+    width: 106px; text-align: center !important; padding: 3px 4px !important;
+    vertical-align: bottom !important;
+}
+.format-tab-head {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    cursor: pointer; font-size: 11px; font-weight: 600; line-height: 1.2;
+    white-space: nowrap; user-select: none; margin-bottom: 2px;
+}
+.format-tab-head input[type=checkbox] { margin: 0; }
+.format-tab-select {
+    display: block; width: 100%; height: 20px; padding: 0 2px;
+    font-size: 11px; font-weight: 400; line-height: 1.2;
+    border: 1px solid var(--border); border-radius: 3px;
+    background: var(--pane); color: var(--ink);
+}
+td.format-check-cell { text-align: center; vertical-align: middle; padding: 3px 4px; }
+td.format-check-cell input[type=checkbox] { margin: 0; }
+td.format-check-cell.na { color: var(--muted); font-size: 11px; user-select: none; }
 
 .defaults-scroll { width: 100%; }
 table.grid.format-defaults { table-layout: auto; }

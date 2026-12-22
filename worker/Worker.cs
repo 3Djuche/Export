@@ -18,7 +18,8 @@ namespace AutoExport
         {
             if (args.Length == 1 && (args[0] == "--now" || args[0] == "--due")) return AddIn.RunQueue(false);
             if (args.Length == 1 && args[0] == "--all") return AddIn.RunQueue(true);
-            Console.Error.WriteLine("Usage: AutoExport.Worker.exe --now | --due | --all");
+            if (args.Length >= 1 && args[0] == "--warm") return AddIn.RunQueue(false, args.Length >= 2 ? args[1] : null);
+            Console.Error.WriteLine("Usage: AutoExport.Worker.exe --now | --due | --all | --warm [SLDWORKS.exe]");
             return 2;
         }
     }

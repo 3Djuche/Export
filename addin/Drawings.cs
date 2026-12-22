@@ -161,6 +161,17 @@ namespace AutoExport
             }
             int activation = 0;
             app.ActivateDoc3(model.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation);
+            try
+            {
+                var view = model.ActiveView as IModelView;
+                if (view != null)
+                {
+                    prepared.ActiveView = view;
+                    prepared.HadGraphicsUpdate = view.EnableGraphicsUpdate;
+                    if (prepared.HadGraphicsUpdate) view.EnableGraphicsUpdate = false;
+                }
+            }
+            catch (COMException) { }
             return prepared;
         }
 

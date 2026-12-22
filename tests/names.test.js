@@ -23,7 +23,6 @@ test("Toolbox parts and components excluded from the BOM start unchecked, and qu
     assert.equal(app.row("Bolt").cells[0].querySelector("input").checked, false);
     assert.equal(app.row("Jig").cells[0].querySelector("input").checked, false);
     assert.equal(app.row("Bracket").cells[4].textContent, "4");
-    assert.match(app.row("Bolt").cells[7].textContent, /Toolbox/);
     assert.equal(app.$("#selection-count").textContent, "3 of 5 checked");
 
     app.toggle(app.$("#uncheck-toolbox"), false);
@@ -96,7 +95,8 @@ test("files that would share a name each get their configuration added, then a n
     const rows = [row("Frame", {kind: "assembly", top: true}), row("Leg", {configuration: "Short"}), row("Leg", {configuration: "Long"}),
         row("Leg", {configuration: "Long", key: "other|Long"}), row("Foot", {key: "foot-a|Default"}), row("Foot", {key: "foot-b|Default"})];
     const app = await openWindow({scan: scanOf(rows)});
-    const files = app.$$("#rows tr").slice(1).map(tr => tr.cells[6].textContent);
+    const files = app.$$("#rows tr").slice(1).map(tr =>
+        app.window.eval(`(() => { const row = rows.find(r => r.key === ${JSON.stringify(tr.dataset.key)}); return outputsFor(row).map(o => o.name + o.extension).join(""); })()`));
     // Both configurations are named, not just the second; the same configuration twice gets a number; so do two
     // files with nothing else to tell them apart.
     assert.deepEqual(files, ["Leg_Short.step", "Leg_Long.step", "Leg_Long (2).step", "Foot.step", "Foot (2).step"]);

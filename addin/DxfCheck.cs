@@ -261,6 +261,8 @@ namespace AutoExport
                 if (!buckets.TryGetValue(k, out list)) buckets[k] = list = new List<int>();
                 list.Add(e);
             }
+            // Sort cuts by MinX once for both the OnPiece fallback and the overlap sweep.
+            var order = Enumerable.Range(0, n).OrderBy(idx => cuts[idx].MinX).ToArray();
             var loose = new List<double[]>();
             for (int e = 0; e < ends.Count; e++)
             {
@@ -286,27 +288,40 @@ namespace AutoExport
                     }
                 // An end on another piece's middle (a line ending on an edge) isn't loose either.
                 if (!joined)
-                    for (int other = 0; other < n && !joined; other++)
-                        if (other != piece && OnPiece(cuts[other], x, y, join)) { joined = true; parent[find(piece)] = find(other); }
+                    for (int oi = 0; oi < n && !joined; oi++)
+                    {
+                        int other = order[oi];
+                        if (cuts[other].MinX - join > x) break;
+                        if (other != piece && cuts[other].MaxX + join >= x && OnPiece(cuts[other], x, y, join))
+                        {
+                            joined = true;
+                            parent[find(piece)] = find(other);
+                        }
+                    }
                 if (!joined) loose.Add(new[] { x, y });
             }
             if (loose.Count > 0)
                 problems.Add("the outline doesn't close: " + loose.Count + " loose " + (loose.Count == 1 ? "end" : "ends") + where(loose[0][0], loose[0][1]));
 
             // Drawn twice: two lines along each other, or two arcs on one circle, sharing more than `join` of their length.
+            // Sweep sorted by MinX so we only compare cuts whose X ranges overlap.
             int twice = 0;
             double[] firstTwice = null;
-            for (int i = 0; i < n; i++)
-                for (int j = i + 1; j < n; j++)
+            for (int oi = 0; oi < n; oi++)
+            {
+                var a = cuts[order[oi]];
+                double aMaxX = a.MaxX + join;
+                for (int oj = oi + 1; oj < n; oj++)
                 {
-                    var a = cuts[i];
-                    var b = cuts[j];
-                    if (a.MinX > b.MaxX + join || b.MinX > a.MaxX + join || a.MinY > b.MaxY + join || b.MinY > a.MaxY + join) continue;
+                    var b = cuts[order[oj]];
+                    if (b.MinX > aMaxX) break;
+                    if (a.MinY > b.MaxY + join || b.MinY > a.MaxY + join) continue;
                     double[] at = Overlap(a, b, join);
                     if (at == null) continue;
                     twice++;
                     if (firstTwice == null) firstTwice = at;
                 }
+            }
             if (twice > 0)
                 problems.Add(twice + (twice == 1 ? " line or arc is" : " lines or arcs are") + " drawn twice, so cut twice" + where(firstTwice[0], firstTwice[1]));
 

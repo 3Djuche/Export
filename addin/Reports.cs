@@ -59,6 +59,10 @@ namespace AutoExport
             return path;
         }
 
+        private static readonly HashSet<string> AlreadyCompressedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            ".pdf", ".3mf", ".eprt", ".easm", ".edrw", ".png", ".jpg", ".jpeg", ".zip", ".3dxml"
+        };
+
         // Zips the files into one archive in `folder`, each under its path below that folder.
         internal static string WriteZip(string folder, string documentTitle, IEnumerable<string> files)
         {
@@ -77,7 +81,8 @@ namespace AutoExport
                     string name = file.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? file.Substring(root.Length) : Path.GetFileName(file);
                     name = name.Replace('\\', '/');
                     if (!added.Add(name)) continue;
-                    var entry = archive.CreateEntry(name, CompressionLevel.Optimal);
+                    var level = AlreadyCompressedExtensions.Contains(Path.GetExtension(file)) ? CompressionLevel.NoCompression : CompressionLevel.Fastest;
+                    var entry = archive.CreateEntry(name, level);
                     entry.LastWriteTime = File.GetLastWriteTime(file);
                     using (var input = File.OpenRead(file))
                     using (var output = entry.Open())

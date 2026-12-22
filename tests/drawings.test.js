@@ -72,10 +72,11 @@ test("a drawing SolidWorks couldn't check is flagged with why", async () => {
     const scan = withDrawings();
     scan.drawings[1].problem = "SolidWorks couldn't say which model this drawing shows.";
     const app = await openWindow({scan});
-    const flag = app.row("Bracketof Bracket").querySelector(".flag.warning");
-    assert.ok(flag);
-    assert.match(flag.title, /couldn't say which model/);
-    assert.equal(app.row("Frameof Frame").querySelector(".flag.warning"), null);
+    app.row("Bracketof Bracket").click();
+    assert.equal(app.$("#details-problem").hidden, false);
+    assert.match(app.$("#details-problem").textContent, /couldn't say which model/);
+    app.row("Frameof Frame").click();
+    assert.equal(app.$("#details-problem").hidden, true);
 });
 
 test("a flat-pattern drawing: one per flat pattern, or a part's all on one sheet", async () => {

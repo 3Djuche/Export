@@ -165,8 +165,10 @@ function buildFolderNames() {
 // Bend lines in DXF files: their layer and look, and bend notes.
 const bendControls = [
     ["#bend-styling", "BendStyling", "check"], ["#bend-layer", "BendLayer", "text"], ["#bend-color", "BendColor", "number"],
-    ["#bend-linetype", "BendLinetype", "text"], ["#bend-lineweight", "BendLineweight", "number"], ["#bend-notes", "BendNotes", "check"],
-    ["#bend-note-format", "BendNoteFormat", "text"], ["#bend-note-height", "BendNoteHeight", "number"]
+    ["#bend-linetype", "BendLinetype", "text"], ["#bend-lineweight", "BendLineweight", "number"],
+    ["#bend-split-direction", "BendSplitDirection", "check"], ["#bend-down-layer", "BendDownLayer", "text"],
+    ["#bend-down-color", "BendDownColor", "number"], ["#bend-down-linetype", "BendDownLinetype", "text"],
+    ["#bend-notes", "BendNotes", "check"], ["#bend-note-format", "BendNoteFormat", "text"], ["#bend-note-height", "BendNoteHeight", "number"]
 ];
 for (const [selector, key, kind] of bendControls) {
     const control = $(selector);
@@ -181,7 +183,10 @@ for (const [selector, key, kind] of bendControls) {
 function updateBendControls() {
     const bendLines = (settings.FlatOptions & 4) !== 0;
     $("#bend-styling").disabled = $("#bend-notes").disabled = !bendLines;
-    for (const selector of ["#bend-layer", "#bend-color", "#bend-linetype", "#bend-lineweight"]) $(selector).disabled = !bendLines || !settings.BendStyling;
+    for (const selector of ["#bend-layer", "#bend-color", "#bend-linetype", "#bend-lineweight", "#bend-split-direction"])
+        $(selector).disabled = !bendLines || !settings.BendStyling;
+    for (const selector of ["#bend-down-layer", "#bend-down-color", "#bend-down-linetype"])
+        $(selector).disabled = !bendLines || !settings.BendStyling || !settings.BendSplitDirection;
     for (const selector of ["#bend-note-format", "#bend-note-height"]) $(selector).disabled = !bendLines || !settings.BendNotes;
 }
 

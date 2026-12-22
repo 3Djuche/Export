@@ -76,6 +76,11 @@ namespace AutoExport
             // Millimeters.
             public double BendNoteHeight { get; set; }
             public string BendNoteFormat { get; set; }
+            // Optional separate layer, color, and linetype for DOWN bends (UP bends use BendLayer/BendColor/BendLinetype).
+            public bool BendSplitDirection { get; set; }
+            public string BendDownLayer { get; set; }
+            public int BendDownColor { get; set; }
+            public string BendDownLinetype { get; set; }
             // After exporting: a CSV report of what was written, and a zip of the files.
             public bool ExportReport { get; set; }
             public bool ExportZip { get; set; }
@@ -119,6 +124,7 @@ namespace AutoExport
                     DisplayStyle = "edges", Shadows = false, Gloss = false, Cartoon = false, Perspective = false, PartColors = true,
                     LabelCombined = true, BendStyling = true, BendLayer = "BEND", BendColor = 1, BendLinetype = "CONTINUOUS", BendLineweight = 25,
                     BendNotes = false, BendNoteHeight = 3, BendNoteFormat = "{direction} {angle}° R{radius}",
+                    BendSplitDirection = false, BendDownLayer = "BEND_DOWN", BendDownColor = 2, BendDownLinetype = "DASHED",
                     ExportReport = false, ExportZip = false, KeepOnTop = true, CheckDxf = true, CombinePdf = false, NotifyWhenDone = true, PlateFlats = false, LibraryFolders = new List<string>(),
                     FormatOptions = new Dictionary<string, int>(), FormatFolders = new Dictionary<string, string>()
                 };
@@ -163,6 +169,10 @@ namespace AutoExport
                     BendNotes = BendNotes,
                     BendNoteHeight = BendNoteHeight >= 0.5 && BendNoteHeight <= 50 ? BendNoteHeight : defaults.BendNoteHeight,
                     BendNoteFormat = Text(BendNoteFormat, defaults.BendNoteFormat),
+                    BendSplitDirection = BendSplitDirection,
+                    BendDownLayer = Text(BendDownLayer, defaults.BendDownLayer),
+                    BendDownColor = BendDownColor >= 1 && BendDownColor <= 256 ? BendDownColor : defaults.BendDownColor,
+                    BendDownLinetype = OneOf(BendDownLinetype, defaults.BendDownLinetype, "CONTINUOUS", "DASHED", "CENTER", "PHANTOM", "HIDDEN"),
                     ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks, SkipUnchanged = SkipUnchanged, PlateFlats = PlateFlats,
                     CheckDxf = CheckDxf, CombinePdf = CombinePdf, NotifyWhenDone = NotifyWhenDone,
                     LibraryFolders = (LibraryFolders ?? new List<string>())
@@ -345,7 +355,7 @@ namespace AutoExport
                 var serializer = Serializer();
                 var items = serializer.DeserializeObject(String.IsNullOrEmpty(json) ? "[]" : json) as object[];
                 if (items == null) throw new InvalidOperationException("The preset list could not be read.");
-                var keep = new Dictionary<string, string>();
+                var keep = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var item in items)
                 {
                     var preset = item as Dictionary<string, object>;

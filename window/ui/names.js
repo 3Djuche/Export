@@ -163,7 +163,7 @@ const kinds = [
     {key: "sheet", name: "Sheet-metal parts", setting: "SheetFormats", flats: true},
     {key: "body", name: "Bodies", setting: "BodyFormats", flats: true}
 ];
-const shortNames = {x_t: "x_t", x_b: "x_b", sat: "SAT", wrl: "VRML", "3dxml": "3D XML", dxfall: "DXF (1 file)", dwgall: "DWG (1 file)", drw: "Drawing", drwall: "Drawing (1 file)"};
+const shortNames = {x_t: "x_t", x_b: "x_b", sat: "SAT", wrl: "VRML", "3dxml": "3D XML", "3dpdf": "3D PDF", view_dxf: "2D DXF", view_dwg: "2D DWG", dxfall: "DXF (1 file)", dwgall: "DWG (1 file)", drw: "Drawing", drwall: "Drawing (1 file)"};
 const shortName = key => shortNames[key] ?? [...input.formats, ...input.flatFormats, ...input.drawingFormats].find(format => format.key === key)?.name ?? key;
 // Drawings have formats of their own (PDF, DXF, DWG, eDrawings), so their defaults are set apart from the table.
 const drawingKind = {key: "drawing", name: "Drawings", setting: "DrawingFormats"};
@@ -215,7 +215,7 @@ function formatsFor(row) {
     if (row.kind === "assembly")
         return [...input.formats.map(format => format.key),
             ...(sheetComponents(row).length ? input.flatFormats.filter(assemblyCombined).map(format => format.key) : [])];
-    const flats = !hasFlat(row) ? [] : multibody(row) ? input.flatFormats.filter(format => format.combined && canCombine(row))
+    const flats = !hasFlat(row) ? [] : multibody(row) ? input.flatFormats.filter(format => format.combined ? canCombine(row) : row.flats.some(flat => !flat.item))
         : input.flatFormats.filter(format => !format.combined || canCombine(row));
     return [...input.formats.map(format => format.key), ...flats.map(format => format.key)];
 }

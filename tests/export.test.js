@@ -42,10 +42,10 @@ test("export in my SolidWorks sends every file, shows progress and results, and 
     assert.equal(app.$("#host-status").classList.contains("error"), true);
     assert.equal(app.$("#progress").hidden, true);
     assert.equal(app.$("#stop-export").hidden, true);
-    assert.match(app.row("Frame").cells[7].textContent, /1 failed/);
-    assert.match(app.row("Bracket").cells[7].textContent, /3 exported/);
     app.row("Frame").click();
     assert.match(app.$("#file-list").textContent, /SolidWorks couldn't export Frame\.igs/);
+    app.row("Bracket").click();
+    assert.match(app.$("#file-list").textContent, /Exported/);
 
     app.$("#open-folder").click();
     await app.tick();
@@ -81,11 +81,12 @@ test("with the report on, each file's details go with the export", async () => {
     assert.deepEqual(exportRequest.Report[step].slice(0, 3), ["3D", "STEP", "Bracket"]);
 });
 
-test("a batch in the background adds each document to the exports", async () => {
+test("a batch in the background adds each document to the exports directly", async () => {
     const bracket = scanOf([row("Bracket", {top: true})]);
     const app = await openWindow({scan: bracket, respond: message => {
-        if (message.Action === "selectDocument") return bracket;
-        if (message.Action === "export") return {type: "queued", id: "1", message: "Exporting 1 file in the background."};
+        if (message.Action === "batchQueue") return {type: "batchQueued", added: 1,
+            results: [{path: message.Paths[0], title: "Bracket.SLDPRT", ok: true, id: "1"}],
+            message: "1 of 1 document added to the exports, which run one after another in the background."};
         return null;
     }});
     app.push({type: "documents", push: true, documents: [{key: "C:\\Jobs\\Bracket.SLDPRT", title: "Bracket.SLDPRT", kind: "part"}], document: "C:\\Jobs\\Bracket.SLDPRT"});
@@ -96,18 +97,20 @@ test("a batch in the background adds each document to the exports", async () => 
     app.fire(box, "change");
     app.$("#batch-start").click();
     for (let i = 0; i < 20; i++) await app.tick();
-    assert.match(app.$("#batch-progress").textContent, /Bracket\.SLDPRT: added to the exports \(1 file\)/);
+    assert.deepEqual(app.last("batchQueue").Paths, ["C:\\Jobs\\Bracket.SLDPRT"]);
+    assert.match(app.$("#batch-progress").textContent, /Bracket\.SLDPRT: added to the exports/);
     assert.match(app.$("#batch-status").textContent, /1 of 1 document added to the exports/);
-    // Nothing of the batch's is followed in the main window.
+    // Never opens or scans batch documents in the user's SolidWorks.
+    assert.equal(app.sent.some(message => message.Action === "openFile" || message.Action === "selectDocument"), false);
     assert.equal(app.$("#stop-export").hidden, true);
 });
 
-test("a batch scans and exports each document with the Settings defaults, and closes the files it opened", async () => {
+test("a batch in my SolidWorks scans and exports each document with the Settings defaults, and closes the files it opened", async () => {
     const plate = scanOf([row("Plate", {top: true})]);
     const cover = scanOf([row("Cover", {top: true, flats: [flat("", "0.06")], sheetBodies: 1})]);
     const bracket = scanOf([row("Bracket", {top: true})]);
     const exports = [];
-    const app = await openWindow({scan: plate, respond: message => {
+    const app = await openWindow({scan: plate, settings: {ExportInMySolidWorks: true}, respond: message => {
         if (message.Action === "browse") return {type: "folder", path: "C:\\Jobs\\Parts"};
         if (message.Action === "listFolder") return {type: "files", folder: message.Folder, truncated: false, files: [
             {path: "C:\\Jobs\\Parts\\Cover.SLDPRT", title: "Cover.SLDPRT", kind: "part"},
@@ -230,7 +233,8 @@ test("Export runs in the background: the window follows it, shows its progress, 
     assert.equal(app.$("#host-status").textContent, "9 files exported in 3 min 2 s.");
     assert.equal(app.$("#stop-export").hidden, true);
     assert.equal(app.$("#progress").hidden, true);
-    assert.match(app.row("Bracket").cells[7].textContent, /exported/);
+    app.row("Bracket").click();
+    assert.match(app.$("#file-list").textContent, /Exported/);
 });
 
 test("a background export that stopped with an error says why", async () => {

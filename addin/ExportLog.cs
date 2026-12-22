@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace AutoExport
 {
@@ -12,38 +13,64 @@ namespace AutoExport
     {
         private static readonly string File_ = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AutoExport", "export.log");
+        private static readonly object LogLock = new object();
         private static DateTime started = DateTime.Now;
+        private static StreamWriter writer;
+
+        private static StreamWriter OpenWriter()
+        {
+            if (writer != null) return writer;
+            Directory.CreateDirectory(Path.GetDirectoryName(File_));
+            var stream = new FileStream(File_, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            return writer;
+        }
+
+        internal static void FlushAndClose()
+        {
+            lock (LogLock)
+                try
+                {
+                    if (writer != null) { writer.Dispose(); writer = null; }
+                }
+                catch (Exception) { writer = null; }
+        }
 
         internal static void Start(string text)
         {
             started = DateTime.Now;
             LastActivity = started;
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(File_));
-                if (File.Exists(File_) && new FileInfo(File_).Length > 2 * 1024 * 1024)
+            lock (LogLock)
+                try
                 {
-                    string old = Path.Combine(Path.GetDirectoryName(File_), "export.old.log");
-                    if (File.Exists(old)) File.Delete(old);
-                    File.Move(File_, old);
+                    if (writer != null) { writer.Dispose(); writer = null; }
+                    Directory.CreateDirectory(Path.GetDirectoryName(File_));
+                    if (File.Exists(File_) && new FileInfo(File_).Length > 2 * 1024 * 1024)
+                    {
+                        string old = Path.Combine(Path.GetDirectoryName(File_), "export.old.log");
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(File_, old);
+                    }
+                    OpenWriter().Write("\r\n" + started.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + text + "\r\n");
                 }
-                File.AppendAllText(File_, "\r\n" + started.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + text + "\r\n");
-            }
-            catch (Exception) { }
+                catch (Exception) { writer = null; }
         }
 
         // When the last step was logged: the background export's watchdog takes a long silence as SolidWorks stuck.
         internal static DateTime LastActivity = DateTime.Now;
 
+        internal static void Touch() { LastActivity = DateTime.Now; }
+
         internal static void Note(string text)
         {
             LastActivity = DateTime.Now;
-            try
-            {
-                double seconds = (DateTime.Now - started).TotalSeconds;
-                File.AppendAllText(File_, seconds.ToString("0.00", CultureInfo.InvariantCulture).PadLeft(9) + "  " + text + "\r\n");
-            }
-            catch (Exception) { }
+            lock (LogLock)
+                try
+                {
+                    double seconds = (DateTime.Now - started).TotalSeconds;
+                    OpenWriter().Write(seconds.ToString("0.00", CultureInfo.InvariantCulture).PadLeft(9) + "  " + text + "\r\n");
+                }
+                catch (Exception) { writer = null; }
         }
     }
 }

@@ -10,7 +10,10 @@ const formats = [
     {key: "iges", name: "IGES", part: ".igs", assembly: ".igs", folder: "IGES"},
     {key: "x_t", name: "Parasolid (x_t)", part: ".x_t", assembly: ".x_t", folder: "Parasolid"},
     {key: "stl", name: "STL", part: ".stl", assembly: ".stl", folder: "STL"},
-    {key: "edrawings", name: "eDrawings", part: ".eprt", assembly: ".easm", folder: "eDrawings"}
+    {key: "edrawings", name: "eDrawings", part: ".eprt", assembly: ".easm", folder: "eDrawings"},
+    {key: "3dpdf", name: "3D PDF", part: ".pdf", assembly: ".pdf", folder: "3D PDF"},
+    {key: "view_dxf", name: "DXF (2D views)", part: ".dxf", assembly: ".dxf", folder: "2D DXF"},
+    {key: "view_dwg", name: "DWG (2D views)", part: ".dwg", assembly: ".dwg", folder: "2D DWG"}
 ];
 
 function defaults() {
@@ -127,7 +130,10 @@ async function openWindow({scan, respond, settings = {}, presets = [], activePre
         last: action => sent.filter(message => !action || message.Action === action).at(-1),
         names: () => $$("#rows tr").map(tr => tr.cells[1].textContent),
         row: rowElement,
-        files: name => [...rowElement(name).cells[6].querySelectorAll(".row-files:not(.more)")].map(span => span.textContent),
+        files: name => {
+            const tr = rowElement(name);
+            return tr ? Array.from(window.eval(`(() => { const row = rows.find(r => r.key === ${JSON.stringify(tr.dataset.key)}); return row ? outputsFor(row).map(o => o.name + o.extension) : []; })()`)) : [];
+        },
         // The row's Formats button text, and its Formats menu.
         formats: name => rowElement(name).cells[5].querySelector("button").textContent,
         openFormats: name => rowElement(name).cells[5].querySelector("button").click(),

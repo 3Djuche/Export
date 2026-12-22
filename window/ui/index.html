@@ -26,15 +26,13 @@
     <section class="table-pane" aria-label="Parts and assemblies">
       <div class="table-scroll">
         <table class="grid">
-          <thead><tr>
+          <thead><tr id="table-head-row">
             <th class="col-select"><input type="checkbox" id="select-all" aria-label="Check every row shown"></th>
             <th class="col-name">Name</th>
             <th class="col-category">Type</th>
             <th class="col-config" title="Configuration">Config.</th>
             <th class="col-qty numeric">Qty</th>
             <th class="col-formats">Formats</th>
-            <th class="col-files">Files</th>
-            <th class="col-notes">Notes</th>
           </tr></thead>
           <tbody id="rows"></tbody>
         </table>
@@ -309,6 +307,30 @@
             <option value="158">1.58 mm</option>
             <option value="200">2.00 mm</option>
             <option value="211">2.11 mm</option>
+            </select>
+          </div>
+          <label class="check sub-option"><input type="checkbox" id="bend-split-direction"> Use a separate layer for DOWN bends</label>
+          <div class="field-row sub-option">
+            <label for="bend-down-layer">DOWN layer</label><input id="bend-down-layer" class="narrow" maxlength="64" spellcheck="false" autocomplete="off">
+            <label for="bend-down-color">Color</label>
+            <select id="bend-down-color">
+            <option value="1">Red</option>
+            <option value="2">Yellow</option>
+            <option value="3">Green</option>
+            <option value="4">Cyan</option>
+            <option value="5">Blue</option>
+            <option value="6">Magenta</option>
+            <option value="7">White or black</option>
+            <option value="8">Dark gray</option>
+            <option value="9">Light gray</option>
+            </select>
+            <label for="bend-down-linetype">Line type</label>
+            <select id="bend-down-linetype">
+              <option value="CONTINUOUS">Continuous</option>
+              <option value="DASHED">Dashed</option>
+              <option value="CENTER">Center</option>
+              <option value="PHANTOM">Phantom</option>
+              <option value="HIDDEN">Hidden</option>
             </select>
           </div>
           <label class="check"><input type="checkbox" id="bend-notes"> Add a bend note at each bend line</label>

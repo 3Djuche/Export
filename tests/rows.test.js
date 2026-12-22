@@ -12,7 +12,9 @@ test("Every configuration is offered for parts only and rescans when changed", a
     await app.tick();
     assert.equal(app.last("refresh").Settings.AllConfigurations, true);
     assert.deepEqual(app.names(), ["Plate", "Plate"]);
-    assert.deepEqual(app.$$("#rows tr").map(tr => tr.cells[6].textContent), ["Plate_Default.step", "Plate_Thin.step"]);
+    assert.deepEqual(app.$$("#rows tr").map(tr =>
+        app.window.eval(`(() => { const row = rows.find(r => r.key === ${JSON.stringify(tr.dataset.key)}); return outputsFor(row).map(o => o.name + o.extension).join(""); })()`)),
+        ["Plate_Default.step", "Plate_Thin.step"]);
 
     const asm = await openWindow({scan: scanOf(assembly())});
     assert.equal(asm.$("#all-configurations-option").hidden, true);
@@ -343,9 +345,10 @@ test("library folders are a setting: adding or removing one scans again, and pur
             if (message.Action === "refresh") return scanOf([row("Frame", {kind: "assembly", top: true})]);
             return null;
         }});
-    assert.ok(app.row("Washer").textContent.includes("Purchased"));
-    assert.ok(app.row("Bolt").textContent.includes("Toolbox"));
-    assert.ok(!app.row("Bolt").textContent.includes("Purchased"));
+    app.row("Washer").click();
+    assert.match(app.$("#details-facts").textContent, /library folder/);
+    app.row("Bolt").click();
+    assert.match(app.$("#details-facts").textContent, /Toolbox part/);
     app.$("#open-settings").click();
     assert.equal(app.$("#library-folders-none").hidden, false);
     app.$("#add-library-folder").click();
@@ -359,4 +362,89 @@ test("library folders are a setting: adding or removing one scans again, and pur
     app.$("#open-settings").click();
     app.$("#library-folders li button").click();
     assert.equal(app.$$("#library-folders li").length, 0);
+});
+
+test("parts and assemblies can export 2D DXF and DWG projected views without colliding with flat patterns", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+        if (message.Action === "export") exportRequest = message;
+        return null;
+    }});
+    app.setFormat("Frame", "view_dxf", true);
+    app.setFormat("Frame", "view_dwg", true);
+    app.setFormat("Frame", "3dpdf", true);
+    app.setFormat("Bolt", "view_dxf", true);
+    app.setFormat("Bracket", "view_dxf", true);
+    assert.equal(app.formats("Frame"), "STEP, 3D PDF, 2D DXF, 2D DWG");
+    assert.equal(app.formats("Bolt"), "STEP, 2D DXF");
+    assert.equal(app.formats("Bracket"), "STEP, 2D DXF, DXF");
+
+    app.$("#export").click();
+    await app.tick();
+    assert.ok(exportRequest.Outputs.some(o => o.Row === "c:\\jobs\\frame.sldasm|Default" && o.Kind === "model" && o.Format === "3dpdf" && o.File === "C:\\Jobs\\Exports\\3D PDF\\Frame.pdf"));
+    assert.ok(exportRequest.Outputs.some(o => o.Row === "c:\\jobs\\frame.sldasm|Default" && o.Kind === "model" && o.Format === "view_dxf" && o.File === "C:\\Jobs\\Exports\\2D DXF\\Frame.dxf"));
+    assert.ok(exportRequest.Outputs.some(o => o.Row === "c:\\jobs\\frame.sldasm|Default" && o.Kind === "model" && o.Format === "view_dwg" && o.File === "C:\\Jobs\\Exports\\2D DWG\\Frame.dwg"));
+    assert.ok(exportRequest.Outputs.some(o => o.Row === "c:\\jobs\\bracket.sldprt|Default" && o.Kind === "model" && o.Format === "view_dxf" && o.File === "C:\\Jobs\\Exports\\2D DXF\\Bracket.dxf"));
+    assert.ok(exportRequest.Outputs.some(o => o.Row === "c:\\jobs\\bracket.sldprt|Default" && o.Kind === "flat" && o.Format === "dxf" && o.File === "C:\\Jobs\\Exports\\DXF\\Bracket.dxf"));
+});
+
+test("format category tab columns sit in the table header with dropdown format selectors and Select All", async () => {
+    const app = await openWindow({scan: scanOf(assembly())});
+    const head = id => app.$(`#table-head-row .col-format-tab[data-tab-id="${id}"]`);
+    const selectAll = id => app.$(`#table-head-row input[data-col-select-all="${id}"]`);
+    const picker = id => app.$(`#table-head-row select[data-col-picker="${id}"]`);
+
+    // Files and Notes columns are removed, and format tabs live in the table header row.
+    assert.equal(app.$("#format-tabs"), null);
+    assert.equal(app.$("#table-head-row .col-files"), null);
+    assert.equal(app.$("#table-head-row .col-notes"), null);
+    assert.ok(head("cad"));
+    assert.ok(head("mesh"));
+    assert.ok(head("flats"));
+    assert.ok(head("drawings"));
+
+    // 3D CAD starts on STEP, which is checked for every row by default.
+    assert.equal(picker("cad").value, "model:step");
+    assert.equal(selectAll("cad").checked, true);
+
+    // Switch 3D CAD dropdown to Parasolid (x_t): row checkboxes reflect x_t.
+    app.select(picker("cad"), "model:x_t");
+    assert.equal(selectAll("cad").checked, false);
+    for (const name of ["Frame", "Bracket", "Bolt", "Jig", "Panel"]) {
+        assert.equal(app.row(name).querySelector('input[data-row-tab="cad"]').checked, false);
+    }
+
+    // Select All toggles x_t on for every visible row.
+    app.toggle(selectAll("cad"), true);
+    assert.equal(selectAll("cad").checked, true);
+    for (const name of ["Frame", "Bracket", "Bolt", "Jig", "Panel"]) {
+        assert.equal(app.row(name).querySelector('input[data-row-tab="cad"]').checked, true);
+    }
+
+    // Unchecking one row makes Select All indeterminate.
+    app.toggle(app.row("Bolt").querySelector('input[data-row-tab="cad"]'), false);
+    assert.equal(selectAll("cad").indeterminate, true);
+
+    // 2D & Flats defaults to Flat DXF; rows without flat patterns show an em-dash.
+    assert.equal(picker("flats").value, "flat:dxf");
+    assert.equal(app.row("Bolt").querySelector('input[data-row-tab="flats"]'), null);
+    assert.equal(app.row("Bolt").querySelector('.format-check-cell[data-tab-id="flats"]').textContent, "\u2014");
+    assert.equal(selectAll("flats").checked, true);
+
+    // Switch 2D & Flats to Flat DWG, filter to Sheet metal, and Select All.
+    app.select(picker("flats"), "flat:dwg");
+    app.filter("sheet");
+    app.toggle(selectAll("flats"), true);
+    assert.equal(app.row("Bracket").querySelector('input[data-row-tab="flats"]').checked, true);
+    assert.equal(app.row("Panel").querySelector('input[data-row-tab="flats"]').checked, true);
+
+    // All changes are reflected in the Formats summary column.
+    app.filter("all");
+    assert.equal(app.formats("Frame"), "STEP, x_t");
+    assert.equal(app.formats("Bolt"), "STEP");
+    assert.equal(app.formats("Bracket"), "STEP, x_t, DXF, DWG");
+    assert.equal(app.formats("Panel"), "STEP, x_t, DXF, DWG");
+
+    // Dropdown option labels show counts for formats currently checked.
+    assert.match(picker("cad").querySelector('option[value="model:x_t"]').textContent, /\(4\)/);
 });

@@ -74,15 +74,171 @@ function resultSummary(row) {
     return element;
 }
 
+// Format category columns integrated into the table header. Each column shows a
+// Select All checkbox, the category label, and a dropdown to switch which format
+// in that category the column's row checkboxes control.
+const formatTabDefs = [
+    {id: "cad", label: "3D CAD", columns: [
+        {kind: "model", key: "step", label: "STEP"},
+        {kind: "model", key: "iges", label: "IGES"},
+        {kind: "model", key: "x_t", label: "x_t"},
+        {kind: "model", key: "x_b", label: "x_b"},
+        {kind: "model", key: "sat", label: "SAT"}
+    ]},
+    {id: "mesh", label: "Mesh & View", columns: [
+        {kind: "model", key: "stl", label: "STL"},
+        {kind: "model", key: "3mf", label: "3MF"},
+        {kind: "model", key: "amf", label: "AMF"},
+        {kind: "model", key: "wrl", label: "VRML"},
+        {kind: "model", key: "3dxml", label: "3D XML"},
+        {kind: "model", key: "edrawings", label: "eDrawings"},
+        {kind: "model", key: "3dpdf", label: "3D PDF"}
+    ]},
+    {id: "flats", label: "2D & Flats", columns: [
+        {kind: "flat", key: "dxf", label: "Flat DXF"},
+        {kind: "flat", key: "dwg", label: "Flat DWG"},
+        {kind: "flat", key: "drw", label: "Flat Drw"},
+        {kind: "flat", key: "dxfall", label: "DXF (1 file)"},
+        {kind: "flat", key: "dwgall", label: "DWG (1 file)"},
+        {kind: "model", key: "view_dxf", label: "2D DXF"},
+        {kind: "model", key: "view_dwg", label: "2D DWG"}
+    ]},
+    {id: "drawings", label: "Drawings", columns: [
+        {kind: "drawing", key: "pdf", label: "PDF"},
+        {kind: "drawing", key: "dxf", label: "DXF"},
+        {kind: "drawing", key: "dwg", label: "DWG"},
+        {kind: "drawing", key: "edrw", label: "eDrawings"}
+    ]}
+];
+
+const tabSelection = new Map(); // tab id -> "kind:key"
+
+function findFormatMeta(col) {
+    if (!input) return null;
+    if (col.kind === "drawing") return (input.drawingFormats ?? []).find(format => format.key === col.key) ?? null;
+    if (col.kind === "flat") return (input.flatFormats ?? []).find(format => format.key === col.key) ?? null;
+    return (input.formats ?? []).find(format => format.key === col.key) ?? null;
+}
+
+function colToken(col) {
+    return col.kind + ":" + col.key;
+}
+
+function availableCols(tab) {
+    return tab.columns.filter(col => findFormatMeta(col));
+}
+
+function activeFormatTabs() {
+    return formatTabDefs.filter(tab => availableCols(tab).length > 0);
+}
+
+function selectedColFor(tab) {
+    const cols = availableCols(tab);
+    if (!cols.length) return null;
+    const saved = tabSelection.get(tab.id);
+    const match = saved && cols.find(col => colToken(col) === saved);
+    if (match) return match;
+    tabSelection.set(tab.id, colToken(cols[0]));
+    return cols[0];
+}
+
+function colApplies(row, col) {
+    if (col.kind === "drawing") return row.kind === "drawing" && formatsFor(row).includes(col.key);
+    if (row.kind === "drawing") return false;
+    return formatsFor(row).includes(col.key);
+}
+
+function renderTableHeader(shown) {
+    const headRow = $("#table-head-row");
+    if (!headRow) return;
+    const tabs = activeFormatTabs();
+    // Keep header DOM nodes stable per tab so focus on a <select> isn't lost on update().
+    for (const old of headRow.querySelectorAll(".col-format-tab")) {
+        if (!tabs.some(tab => tab.id === old.dataset.tabId)) old.remove();
+    }
+    for (const tab of tabs) {
+        const cols = availableCols(tab);
+        const col = selectedColFor(tab);
+        if (!col) continue;
+        let th = headRow.querySelector(`.col-format-tab[data-tab-id="${tab.id}"]`);
+        if (!th) {
+            th = document.createElement("th");
+            th.className = "col-format-tab";
+            th.dataset.tabId = tab.id;
+
+            const top = document.createElement("label");
+            top.className = "format-tab-head";
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.dataset.colSelectAll = tab.id;
+            box.addEventListener("change", () => {
+                const active = selectedColFor(tab);
+                if (!active) return;
+                const on = box.checked;
+                for (const row of visibleRows().filter(candidate => colApplies(candidate, active))) {
+                    const keys = new Set(formatsOf(row));
+                    if (on) keys.add(active.key); else keys.delete(active.key);
+                    setRowFormats(row, [...keys]);
+                }
+                update();
+            });
+            const label = document.createElement("span");
+            label.textContent = tab.label;
+            top.append(box, label);
+
+            const select = document.createElement("select");
+            select.className = "format-tab-select";
+            select.dataset.colPicker = tab.id;
+            select.setAttribute("aria-label", tab.label + " format");
+            select.addEventListener("change", () => {
+                tabSelection.set(tab.id, select.value);
+                update();
+            });
+
+            th.append(top, select);
+            headRow.append(th);
+        }
+
+        const box = th.querySelector(`input[data-col-select-all="${tab.id}"]`);
+        const meta = findFormatMeta(col);
+        const fullName = meta?.name ?? col.label;
+        const eligible = shown.filter(row => colApplies(row, col));
+        const onCount = eligible.filter(row => formatsOf(row).includes(col.key)).length;
+        box.checked = eligible.length > 0 && onCount === eligible.length;
+        box.indeterminate = onCount > 0 && onCount < eligible.length;
+        box.disabled = eligible.length === 0;
+        box.setAttribute("aria-label", "Toggle " + fullName + " for all visible rows");
+        box.title = fullName + " — toggle all visible rows that support it";
+        th.querySelector(".format-tab-head").title = tab.label + ": " + fullName;
+
+        const select = th.querySelector(`select[data-col-picker="${tab.id}"]`);
+        const chosenToken = colToken(col);
+        select.replaceChildren(...cols.map(candidate => {
+            const option = document.createElement("option");
+            option.value = colToken(candidate);
+            const count = rows.filter(row => colApplies(row, candidate) && formatsOf(row).includes(candidate.key)).length;
+            option.textContent = count > 0 ? candidate.label + " (" + count + ")" : candidate.label;
+            option.title = findFormatMeta(candidate)?.name ?? candidate.label;
+            return option;
+        }));
+        select.value = chosenToken;
+        select.title = tab.label + " format: " + fullName;
+    }
+}
+
 // Everything a row's line in the table shows, as text: when it's the same as last time, the line is kept as it was.
 // Only lines that changed are built again, so a click in a big assembly doesn't redraw every row.
 let rowCache = new Map();     // row -> {signature, tr}
 let shownRows = [];
 function rowSignature(row) {
-    const files = outputsFor(row);
+    const tabs = activeFormatTabs();
+    const chosen = formatsOf(row);
     return JSON.stringify([checked.has(row.key), formatsText(row), rowFormats.has(row.key), buildQuantity,
-        files.slice(0, 3).map(output => output.name + output.extension), files.length,
-        files.map(output => results.get(output.file.toLowerCase())?.status ?? "")]);
+        tabs.map(tab => {
+            const col = selectedColFor(tab);
+            if (!col) return "";
+            return colToken(col) + ":" + (colApplies(row, col) ? (chosen.includes(col.key) ? 1 : 0) : -1);
+        })]);
 }
 
 function rowElement(row) {
@@ -150,45 +306,46 @@ function buildRow(row) {
     button.addEventListener("click", event => { event.stopPropagation(); openFormatMenu(row, button); });
     formatsCell.append(button);
 
-    const files = document.createElement("td");
-    const list = outputsFor(row);
-    for (const output of list.slice(0, 3)) {
-        const line = document.createElement("span");
-        line.className = "row-files";
-        line.textContent = output.name + output.extension;
-        files.append(line);
-    }
-    if (list.length > 3) {
-        const more = document.createElement("span");
-        more.className = "row-files more";
-        more.textContent = "and " + (list.length - 3) + " more";
-        files.append(more);
-    }
+    const tabCells = activeFormatTabs().map(tab => {
+        const col = selectedColFor(tab);
+        const td = document.createElement("td");
+        td.className = "format-check-cell";
+        td.dataset.tabId = tab.id;
+        if (!col || !colApplies(row, col)) {
+            td.textContent = "\u2014";
+            td.classList.add("na");
+            td.title = "Not available for this row";
+            return td;
+        }
+        const meta = findFormatMeta(col);
+        const formatBox = document.createElement("input");
+        formatBox.type = "checkbox";
+        formatBox.dataset.rowFormat = col.key;
+        formatBox.dataset.rowFormatKind = col.kind;
+        formatBox.dataset.rowTab = tab.id;
+        formatBox.checked = chosen.includes(col.key);
+        formatBox.setAttribute("aria-label", (meta?.name ?? col.label) + " for " + row.title);
+        formatBox.title = meta?.name ?? col.label;
+        formatBox.addEventListener("click", event => event.stopPropagation());
+        formatBox.addEventListener("change", () => {
+            const keys = new Set(formatsOf(row));
+            if (formatBox.checked) keys.add(col.key); else keys.delete(col.key);
+            setRowFormats(row, [...keys]);
+            update();
+        });
+        td.append(formatBox);
+        return td;
+    });
 
-    const notes = document.createElement("td");
-    if (row.toolbox) notes.append(tag("Toolbox", "toolbox"));
-    else if (row.purchased) notes.append(tag("Purchased", "toolbox"));
-    if (row.excluded) notes.append(tag("Not in BOM", "excluded"));
-    if (row.isVirtual) notes.append(tag("Virtual", "virtual"));
-    if (row.problem) {
-        const flag = document.createElement("span");
-        flag.className = "flag warning";
-        flag.title = row.problem;
-        flag.append(icon("warning.svg", ""));
-        notes.append(flag);
-    }
-    const result = resultSummary(row);
-    if (result) notes.append(result);
-
-    tr.append(select, name, kind, configuration, quantity, formatsCell, files, notes);
+    tr.append(select, name, kind, configuration, quantity, formatsCell, ...tabCells);
     tr.addEventListener("click", () => focusRow(row.key));
-    return tr;
     return tr;
 }
 
 function renderRows() {
     const body = $("#rows");
     const shown = visibleRows();
+    renderTableHeader(shown);
     const elements = shown.map(rowElement);
     const sameRows = shown.length === shownRows.length && shown.every((row, index) => row === shownRows[index]);
     if (sameRows && body.children.length === elements.length) {

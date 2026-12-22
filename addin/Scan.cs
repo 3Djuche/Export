@@ -281,7 +281,11 @@ namespace AutoExport
 
                 string path = SafeComponentPath(component, model);
                 string configuration = component.ReferencedConfiguration ?? "";
-                string key = RowKey(path, model.GetTitle(), configuration);
+                bool isVirtual = false;
+                try { isVirtual = component.IsVirtual; } catch (COMException) { }
+                string key = isVirtual
+                    ? "virtual:" + model.GetTitle().ToLowerInvariant() + "|" + configuration
+                    : RowKey(path, model.GetTitle(), configuration);
                 if (isAssembly) assemblyOf[name] = key;
                 Row row;
                 if (byKey.TryGetValue(key, out row))
@@ -298,7 +302,7 @@ namespace AutoExport
                 row.Quantity = 1;
                 row.Within.Add(within);
                 row.Excluded = isExcluded;
-                try { row.Virtual = component.IsVirtual; } catch (COMException) { }
+                row.Virtual = isVirtual;
                 try { row.Toolbox = model.Extension.ToolboxPartType != 0; } catch (COMException) { }
                 row.Purchased = row.Toolbox || InLibrary(path);
                 if (!isAssembly)
@@ -528,13 +532,14 @@ namespace AutoExport
             return flats;
         }
 
-        // In a part with several flat patterns, the cut-list items whose flat pattern can't be found (they couldn't be
-        // exported), for the row's problem note.
+        // In a part with several flat patterns (or several sheet-metal cut-list items), the cut-list items whose
+        // flat pattern can't be found (they couldn't be exported), for the row's problem note.
         private static string UnmatchedFlats(IModelDoc2 model, List<Flat> flats)
         {
             var flatPatterns = FlatPatternFeatures(model);
-            if (flatPatterns.Count < 2) return "";
-            var missing = SheetMetalItems(model).Where(item => FlatPatternFor(model, flatPatterns, item.Bodies) == null)
+            var items = SheetMetalItems(model);
+            if (flatPatterns.Count < 2 && items.Count < 2) return "";
+            var missing = items.Where(item => FlatPatternFor(model, flatPatterns, item.Bodies) == null)
                 .Select(item => item.Feature.Name).ToList();
             return missing.Count == 0 ? "" : "No flat pattern was found for " + String.Join(", ", missing) +
                 ", so " + (missing.Count == 1 ? "it" : "they") + " can't be exported as DXF or DWG.";

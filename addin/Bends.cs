@@ -34,7 +34,8 @@ namespace AutoExport
         // Bend-Lines sketch has no lines has no bends: no notes, and nothing to say. (Reading each bend's own lines,
         // FlatPatternSketchSegments and AccessSelections, gave nothing usable on real parts and rolled the part back
         // per bend, so it isn't done.)
-        private static List<BendLine> ReadBends(IModelDoc2 model, IFeature flatPattern, bool angles, out string problem)
+        private static List<BendLine> ReadBends(IModelDoc2 model, IFeature flatPattern, bool angles, out string problem,
+            List<BendInfo> preReadFolded = null, string preReadPartNote = null)
         {
             problem = null;
             var bends = new List<BendLine>();
@@ -42,9 +43,9 @@ namespace AutoExport
             bool suppressed = false;
             try { suppressed = flatPattern.IsSuppressed(); } catch (COMException) { }
             // The part's own bends, while it's folded (see above); used if the flat pattern's bend features give no angles.
-            List<BendInfo> folded = null;
-            string partNote = null;
-            if (angles)
+            List<BendInfo> folded = preReadFolded;
+            string partNote = preReadPartNote;
+            if (angles && folded == null)
                 try
                 {
                     ExportLog.Note("    reading the part's bends" + (suppressed ? " (folded)" : ""));
@@ -63,6 +64,9 @@ namespace AutoExport
                 var infos = new List<BendInfo>();
                 for (var sub = angles ? flatPattern.GetFirstSubFeature() as IFeature : null; sub != null; sub = sub.GetNextSubFeature() as IFeature)
                 {
+                    bool subSuppressed = false;
+                    try { subSuppressed = sub.IsSuppressed(); } catch (COMException) { }
+                    if (subSuppressed) continue;
                     string type = sub.GetTypeName2();
                     if (type != "UiBend" && type != "OneBend" && type != "SketchBend") continue;
                     object data = null;
@@ -323,6 +327,9 @@ namespace AutoExport
             visit = (feature, depth) => {
                 for (var sub = feature.GetFirstSubFeature() as IFeature; sub != null; sub = sub.GetNextSubFeature() as IFeature)
                 {
+                    bool subSuppressed = false;
+                    try { subSuppressed = sub.IsSuppressed(); } catch (COMException) { }
+                    if (subSuppressed) continue;
                     string type = sub.GetTypeName2() ?? "";
                     if (type == "FlatPattern" || type == "ProfileFeature") continue;
                     if (depth < 3) visit(sub, depth + 1);

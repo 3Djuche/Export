@@ -79,6 +79,9 @@ static partial class AddInTests
         Test("DXF: a polyline's arcs count toward its size, so they don't overlap the next pattern", CombinesBulges);
         Test("DXF: the combined file's extents cover every pattern", CombinedExtents);
         Test("DXF: labels wider than their patterns get room, so they don't run into each other", LabelsDontOverlap);
+        Test("DXF: UP and DOWN bend lines go on separate layers with their own color and line type", SplitsBendDirectionLayers);
+        Test("3D models: 2D DXF and DWG views are kept in settings, validated, and planned", ViewDxfDwgFormats);
+        Test("background worker uses direct mode only for standalone saved parts and drawings", DirectModeDetection);
 
         Console.WriteLine();
         Console.WriteLine(passes + " passed, " + failures + " failed.");

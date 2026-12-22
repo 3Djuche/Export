@@ -101,9 +101,37 @@ begin
   end;
 end;
 
+procedure StopIdleWorker();
+var
+  Locator, Service, Found: Variant;
+  QueueDir, RunningFile, QuitFile: String;
+  WaitCount: Integer;
+begin
+  QueueDir := ExpandConstant('{localappdata}\AutoExport\queue');
+  RunningFile := QueueDir + '\running.json';
+  QuitFile := QueueDir + '\quit';
+  if FileExists(RunningFile) then Exit;
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\CIMV2');
+    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''AutoExport.Worker.exe''');
+    if Found.Count = 0 then Exit;
+    ForceDirectories(QueueDir);
+    SaveStringToFile(QuitFile, '', False);
+    for WaitCount := 1 to 20 do
+    begin
+      Sleep(500);
+      Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''AutoExport.Worker.exe''');
+      if Found.Count = 0 then Break;
+    end;
+  except
+  end;
+end;
+
 // Asks the user to close SolidWorks until they do, or cancel.
 function SolidWorksClosed(Action: String): Boolean;
 begin
+  StopIdleWorker();
   Result := True;
   while SolidWorksRunning() do
     if SuppressibleMsgBox('SolidWorks is running. Save your work and close SolidWorks, then click Retry to continue ' + Action + '.',

@@ -288,12 +288,13 @@ namespace AutoExport
                 Parse(placed.Item.Get(10)), Parse(placed.Item.Get(20)), Parse(placed.Item.Get(11)), Parse(placed.Item.Get(21)) })
                 .Where(line => line.All(value => !Double.IsNaN(value))).ToList();
 
+            bool needPlacement = style.Notes || (style.Restyle && style.SplitDirection);
             Placement placement = null;
-            if (style.Notes && known != null) placement = known;
-            else if (style.Notes)
+            if (needPlacement && known != null) placement = known;
+            else if (needPlacement)
             {
-                if (bends == null || bends.Count == 0) messages.Add("No bend notes: SolidWorks didn't report this flat pattern's bends.");
-                else if (segments.Count == 0) messages.Add("No bend notes: the bend lines in the file aren't straight lines.");
+                if (bends == null || bends.Count == 0) { if (style.Notes) messages.Add("No bend notes: SolidWorks didn't report this flat pattern's bends."); }
+                else if (segments.Count == 0) { if (style.Notes) messages.Add("No bend notes: the bend lines in the file aren't straight lines."); }
                 else
                 {
                     var scales = Double.IsNaN(unitsPerMeter) ? new[] { 1000, 39.37007874015748, 1, 100 } : new[] { unitsPerMeter };
@@ -304,9 +305,11 @@ namespace AutoExport
                     var exact = placements.FirstOrDefault(candidate => candidate.Flip == 1 && candidate.Cos > 0.999999999 &&
                         Math.Abs(candidate.X) <= tolerance && Math.Abs(candidate.Y) <= tolerance);
                     if (exact != null) placement = exact;
-                    else if (placements.Count == 0) messages.Add("No bend notes: the model's bend lines didn't line up with the file's.");
+                    else if (placements.Count == 0) { if (style.Notes) messages.Add("No bend notes: the model's bend lines didn't line up with the file's."); }
                     else if (placements.Select(candidate => Labels(candidate, bends, style)).Distinct().Count() > 1)
-                        messages.Add("No bend notes: the flat pattern is symmetric, so which note goes on which bend couldn't be told.");
+                    {
+                        if (style.Notes) messages.Add("No bend notes: the flat pattern is symmetric, so which note goes on which bend couldn't be told.");
+                    }
                     else placement = placements[0];
                 }
             }
@@ -318,10 +321,42 @@ namespace AutoExport
             {
                 string linetype = EnsureLinetype(document, handles, style.Linetype, unitsPerMm, messages);
                 EnsureLayer(document, handles, layer, style.Color, linetype, style.Lineweight);
-                foreach (var placed in added) Restyle(placed.Item, layer, style.Color, linetype, style.Lineweight, modern);
+                bool split = style.SplitDirection && placement != null && bends != null && bends.Count > 0;
+                string downLayer = null, downLinetype = null;
+                List<Tuple<double[], int>> mappedBends = null;
+                double matchTolerance = 0;
+                if (split)
+                {
+                    downLayer = Clean(style.DownLayer, "BEND_DOWN");
+                    downLinetype = EnsureLinetype(document, handles, style.DownLinetype, unitsPerMm, messages);
+                    EnsureLayer(document, handles, downLayer, style.DownColor, downLinetype, style.Lineweight);
+                    mappedBends = bends.Select(bend => {
+                        var a = placement.Map(bend.X1, bend.Y1);
+                        var b = placement.Map(bend.X2, bend.Y2);
+                        return Tuple.Create(new[] { a[0], a[1], b[0], b[1] }, bend.Direction);
+                    }).ToList();
+                    matchTolerance = segments.Count > 0 ? Math.Max(Extent(segments) * 2e-4, 1e-6) : 1e-4;
+                }
+                foreach (var placed in added)
+                {
+                    bool isDown = false;
+                    if (split && placed.Item.Type == "LINE")
+                    {
+                        double x1 = Parse(placed.Item.Get(10)), y1 = Parse(placed.Item.Get(20));
+                        double x2 = Parse(placed.Item.Get(11)), y2 = Parse(placed.Item.Get(21));
+                        if (!Double.IsNaN(x1 + y1 + x2 + y2))
+                        {
+                            double mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+                            var match = mappedBends.FirstOrDefault(entry => Distance(mx, my, entry.Item1) <= matchTolerance);
+                            if (match != null && match.Item2 == 2) isDown = true;
+                        }
+                    }
+                    if (isDown) Restyle(placed.Item, downLayer, style.DownColor, downLinetype, style.Lineweight, modern);
+                    else Restyle(placed.Item, layer, style.Color, linetype, style.Lineweight, modern);
+                }
             }
 
-            if (placement != null)
+            if (style.Notes && placement != null)
             {
                 string notesLayer = layer + "_NOTES";
                 EnsureLayer(document, handles, notesLayer, style.Color, "CONTINUOUS", -3);

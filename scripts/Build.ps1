@@ -1,4 +1,7 @@
-param([string]$SolidWorksDirectory = 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS')
+param(
+    [string]$SolidWorksDirectory = 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS',
+    [switch]$AddInOnly
+)
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $interop = foreach ($name in 'sldworks','swconst','swpublished') {
@@ -33,6 +36,10 @@ $worker = Join-Path $out 'AutoExport.Worker.exe'
 # Its icon is the app's, so its notifications (addin\Notify.cs) show Auto Export's icon.
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$(Join-Path $root 'icons\app\icon.ico')" "/out:$worker" "/reference:$dll" ($interop | ForEach-Object { "/reference:$_" }) (Join-Path $root 'worker\Worker.cs')
 if ($LASTEXITCODE) { throw 'Background export program compilation failed.' }
+if ($AddInOnly) {
+    Write-Host 'Skipping Tauri window build (-AddInOnly).'
+    return
+}
 # The window's icons are edited in icons\window. The window can only load files from window\ui, so they're
 # copied into window\ui\icons for each build (that folder is build output, emptied first so removed icons don't
 # linger). The busy pointer is the loading icon at 32 px, the size Windows uses for pointers.
@@ -49,6 +56,16 @@ $loading = ([regex]'(<svg\b[^>]*?\s)height="[^"]*"').Replace($loading, '${1}heig
 [IO.File]::WriteAllText((Join-Path $iconTarget 'loading-cursor.svg'), $loading, (New-Object Text.UTF8Encoding($false)))
 
 $target = Join-Path $out 'target'
-cargo build --locked --release --manifest-path (Join-Path $ui 'Cargo.toml') --target-dir $target
-if ($LASTEXITCODE) { throw 'Tauri build failed.' }
+# Cargo prints normal progress lines (like "Compiling ...") to stderr; under PowerShell 5.1 with
+# $ErrorActionPreference = 'Stop' and 2>&1 redirection (Build.cmd), that would abort as NativeCommandError.
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & cargo build --locked --release --manifest-path (Join-Path $ui 'Cargo.toml') --target-dir $target 2>&1 | ForEach-Object { "$_" }
+    $cargoExit = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $prevErrorAction
+}
+if ($cargoExit) { throw 'Tauri build failed.' }
 Copy-Item -LiteralPath (Join-Path $target 'release/auto-export-window.exe') -Destination $out -Force

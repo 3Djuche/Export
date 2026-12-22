@@ -83,8 +83,8 @@ $("#batch-stop").addEventListener("click", () => {
 
 $("#batch-start").addEventListener("click", runBatch);
 
-// One document after another: scan it (opening it first if it's a file), export what the Settings defaults give,
-// and close it again if the batch opened it. The window's own document is scanned again at the end.
+// One document after another: in background mode, enqueue file paths directly for the worker so each document is
+// opened and scanned once out of sight; in foreground mode, scan and export each document in the user's SolidWorks.
 async function runBatch() {
     const queue = batchQueue();
     if (!queue.length || batchRunning || busy) return;
@@ -101,6 +101,32 @@ async function runBatch() {
     renderBatch();
     let exported = 0, failed = 0, queuedCount = 0;
     const note = (index, text, status) => { lines[index].textContent = queue[index].title + ": " + text; lines[index].className = status ?? ""; };
+
+    if (!settings.ExportInMySolidWorks) {
+        const paths = queue.map(item => item.path || item.key);
+        const reply = await run("batchQueue", {Paths: paths, BuildQuantity: buildQuantity}, "Adding " + paths.length + (paths.length === 1 ? " document" : " documents") + " to the background exports...");
+        batchRunning = false;
+        if (reply?.type === "batchQueued") {
+            const byIndex = reply.results ?? [];
+            for (let index = 0; index < queue.length; index++) {
+                const one = byIndex[index];
+                if (one?.ok) {
+                    note(index, "added to the exports (scanned in the background)", "ok");
+                    queuedCount++;
+                } else {
+                    note(index, one?.message ?? "not added", "failed");
+                    failed++;
+                }
+            }
+            $("#batch-status").textContent = reply.message || ("Batch done: " + queuedCount + " of " + queue.length + " added to the exports.");
+        } else {
+            for (let index = 0; index < queue.length; index++) note(index, reply?.message ?? "not added", "failed");
+            $("#batch-status").textContent = reply?.message ?? "The batch couldn't be queued.";
+        }
+        renderBatch();
+        return;
+    }
+
     for (let index = 0; index < queue.length; index++) {
         if (batchStopping) { note(index, "not exported (stopped)", "skipped"); continue; }
         const item = queue[index];

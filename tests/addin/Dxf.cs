@@ -501,4 +501,30 @@ static partial class AddInTests
         File.WriteAllText(first, "hello");
         Throws(() => combine.Invoke(null, new object[] { new[] { first, second }, new List<string>(), output }), "a file that isn't a PDF");
     }
+
+    static void SplitsBendDirectionLayers()
+    {
+        var bends = new[] {
+            Bend(2 * Inch, 0, 2 * Inch, 4 * Inch, 1, 90, 0.03 * Inch, "Bend1"),
+            Bend(4 * Inch, 0, 4 * Inch, 4 * Inch, 2, 45, 0.03 * Inch, "Bend2") };
+        var result = Finish(true, style => {
+            SetField(style, "SplitDirection", true);
+            SetField(style, "DownLayer", "BEND_DOWN");
+            SetField(style, "DownColor", 2);
+            SetField(style, "DownLinetype", "DASHED");
+        }, bends);
+        Equal(0, result.Value.Count);
+        var up = Items(result.Key).Where(item => item.Type == "LINE" && item.Get(8) == "BEND").ToList();
+        var down = Items(result.Key).Where(item => item.Type == "LINE" && item.Get(8) == "BEND_DOWN").ToList();
+        Equal(1, up.Count);
+        Equal(1, down.Count);
+        Equal("1", up[0].Get(62));
+        Equal("CONTINUOUS", up[0].Get(6));
+        Equal("2", down[0].Get(62));
+        Equal("DASHED", down[0].Get(6));
+        True(Items(result.Key).Any(item => item.Type == "LAYER" && item.Get(2) == "BEND_DOWN" && item.Get(62) == "2" && item.Get(6) == "DASHED"), "down layer");
+        var check = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Check", Any, null, new[] { typeof(string), typeof(IEnumerable<string>) }, null);
+        var problems = (IList<string>)check.Invoke(null, new object[] { result.Key, new[] { "BEND", "BEND_NOTES", "BEND_DOWN" } });
+        Equal(0, problems.Count);
+    }
 }

@@ -189,8 +189,134 @@ static partial class AddInTests
 
     static void ShortensFoldersForNotifications()
     {
-        Equal("…\\Value Bag Flattener\\Exports\\DXF", Call("ShortFolder", @"C:\Users\me\My Drive\Projects\Value Bag Flattener\Exports\DXF"));
-        Equal("…\\Value Bag Flattener\\Exports\\DXF", Call("ShortFolder", @"C:\Users\me\My Drive\Projects\Value Bag Flattener\Exports\DXF\"));
+        Equal("…\\Value Bag Flattener\\Exports\\DXF", Call("ShortFolder", @"C:\Users\jerem\My Drive\Projects\Value Bag Flattener\Exports\DXF"));
+        Equal("…\\Value Bag Flattener\\Exports\\DXF", Call("ShortFolder", @"C:\Users\jerem\My Drive\Projects\Value Bag Flattener\Exports\DXF\"));
         Equal(@"C:\Jobs\Exports\DXF", Call("ShortFolder", @"C:\Jobs\Exports\DXF"));
+    }
+
+    static void DirectModeDetection()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ae-direct-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string partPath = Path.Combine(tempDir, "Bracket.SLDPRT");
+            string drwPath = Path.Combine(tempDir, "Bracket.SLDDRW");
+            File.WriteAllText(partPath, "part");
+            File.WriteAllText(drwPath, "drw");
+
+            var jobType = Nested("BackgroundJob");
+            var outputType = Nested("Output");
+            var directRowType = Nested("DirectRow");
+            var directDrwType = Nested("DirectDrawing");
+
+            Func<string, string, string, object> makeOutput = (rowKey, kind, format) => {
+                var o = Activator.CreateInstance(outputType, true);
+                Set(o, "Row", rowKey);
+                Set(o, "Kind", kind);
+                Set(o, "Format", format);
+                return o;
+            };
+            Func<string, string, string, bool, object> makeDirectRow = (key, path, kind, isVirtual) => {
+                var r = Activator.CreateInstance(directRowType, true);
+                Set(r, "Key", key);
+                Set(r, "Path", path);
+                Set(r, "Title", Path.GetFileName(path));
+                Set(r, "Name", Path.GetFileNameWithoutExtension(path));
+                Set(r, "Kind", kind);
+                Set(r, "Configuration", "Default");
+                Set(r, "Quantity", 2);
+                Set(r, "Virtual", isVirtual);
+                return r;
+            };
+            Func<string, string, List<string>, object> makeDirectDrw = (key, path, models) => {
+                var d = Activator.CreateInstance(directDrwType, true);
+                Set(d, "Key", key);
+                Set(d, "Path", path);
+                Set(d, "Title", Path.GetFileName(path));
+                Set(d, "Name", Path.GetFileNameWithoutExtension(path));
+                Set(d, "Models", models);
+                return d;
+            };
+
+            string partKey = partPath.ToLowerInvariant() + "|Default";
+            string drwKey = drwPath.ToLowerInvariant() + "|drawing";
+            var rowsListType = typeof(List<>).MakeGenericType(directRowType);
+            var drwsListType = typeof(List<>).MakeGenericType(directDrwType);
+
+            Func<object[], object[], object[], bool, bool> canDirect = (outs, rows, drws, replan) => {
+                var job = Activator.CreateInstance(jobType, true);
+                Set(job, "Replan", replan);
+                var outArr = Array.CreateInstance(outputType, outs.Length);
+                for (int i = 0; i < outs.Length; i++) outArr.SetValue(outs[i], i);
+                Set(job, "Outputs", outArr);
+                var rl = Activator.CreateInstance(rowsListType);
+                foreach (var r in rows) rowsListType.GetMethod("Add").Invoke(rl, new[] { r });
+                Set(job, "DirectRows", rl);
+                var dl = Activator.CreateInstance(drwsListType);
+                foreach (var d in drws) drwsListType.GetMethod("Add").Invoke(dl, new[] { d });
+                Set(job, "DirectDrawings", dl);
+                return (bool)Call("CanUseDirectMode", job);
+            };
+
+            // Standalone saved part: direct mode enabled.
+            True(canDirect(new[] { makeOutput(partKey, "model", "step"), makeOutput(partKey, "flat", "dxf") },
+                new[] { makeDirectRow(partKey, partPath, "part", false) }, new object[0], false), "standalone part");
+            // Drawing of standalone saved part: direct mode enabled.
+            True(canDirect(new[] { makeOutput(drwKey, "drawing", "pdf") },
+                new[] { makeDirectRow(partKey, partPath, "part", false) },
+                new[] { makeDirectDrw(drwKey, drwPath, new List<string> { partKey }) }, false), "drawing of standalone part");
+            // Replan requires scanning the document.
+            True(!canDirect(new[] { makeOutput(partKey, "model", "step") },
+                new[] { makeDirectRow(partKey, partPath, "part", false) }, new object[0], true), "replan rejected");
+            // asmflats requires scanning the assembly.
+            True(!canDirect(new[] { makeOutput(partKey, "asmflats", "dxf") },
+                new[] { makeDirectRow(partKey, partPath, "part", false) }, new object[0], false), "asmflats rejected");
+            // Virtual part requires the assembly.
+            True(!canDirect(new[] { makeOutput(partKey, "model", "step") },
+                new[] { makeDirectRow(partKey, partPath, "part", true) }, new object[0], false), "virtual rejected");
+            // Saved non-virtual assembly model export: direct mode enabled (skips full assembly scan).
+            True(canDirect(new[] { makeOutput(partKey, "model", "step") },
+                new[] { makeDirectRow(partKey, partPath, "assembly", false) }, new object[0], false), "saved assembly model allowed");
+            // Non-model export on an assembly row cannot use direct mode.
+            True(!canDirect(new[] { makeOutput(partKey, "flat", "dxf") },
+                new[] { makeDirectRow(partKey, partPath, "assembly", false) }, new object[0], false), "assembly non-model rejected");
+            // Missing part file cannot use direct mode.
+            True(!canDirect(new[] { makeOutput(partKey, "model", "step") },
+                new[] { makeDirectRow(partKey, Path.Combine(tempDir, "Missing.SLDPRT"), "part", false) }, new object[0], false), "missing file rejected");
+            // FixedBodyKey normalizes optional .SLDPRT extension so foreground/background titles match.
+            True((string)Call("FixedBodyKey", "Bracket.SLDPRT", "Default", "Flat-Pattern1") == "Bracket|Default|Flat-Pattern1", "strip sldprt");
+            True((string)Call("FixedBodyKey", "Bracket", "Default", "Flat-Pattern1") == "Bracket|Default|Flat-Pattern1", "plain title");
+
+            // Hybrid bind mode: assembly jobs with assembly outputs or >3 parts bind loaded models without scanning.
+            string asmPath = Path.Combine(tempDir, "Top.SLDASM");
+            File.WriteAllText(asmPath, "asm");
+            string asmKey = asmPath.ToLowerInvariant() + "|Default";
+            Func<string, object[], object[], bool, bool> canHybrid = (docPath, outs, rows, replan) => {
+                var job = Activator.CreateInstance(jobType, true);
+                Set(job, "Document", docPath);
+                Set(job, "Replan", replan);
+                var outArr = Array.CreateInstance(outputType, outs.Length);
+                for (int i = 0; i < outs.Length; i++) outArr.SetValue(outs[i], i);
+                Set(job, "Outputs", outArr);
+                var rl = Activator.CreateInstance(rowsListType);
+                foreach (var r in rows) rowsListType.GetMethod("Add").Invoke(rl, new[] { r });
+                Set(job, "DirectRows", rl);
+                var indices = Enumerable.Range(0, outs.Length).ToList();
+                return (bool)Call("CanUseHybridBind", job, indices);
+            };
+            True(canHybrid(asmPath, new[] { makeOutput(asmKey, "model", "step"), makeOutput(partKey, "flat", "dxf") },
+                new[] { makeDirectRow(asmKey, asmPath, "assembly", false), makeDirectRow(partKey, partPath, "part", false) }, false), "assembly job uses hybrid bind");
+            True(!canHybrid(asmPath, new[] { makeOutput(partKey, "model", "step") },
+                new[] { makeDirectRow(partKey, partPath, "part", false) }, false), "single part from assembly prefers direct mode");
+            True(!canHybrid(partPath, new[] { makeOutput(partKey, "model", "step") },
+                new[] { makeDirectRow(partKey, partPath, "part", false) }, false), "part document uses direct mode");
+            True(!canHybrid(asmPath, new[] { makeOutput(asmKey, "model", "step") },
+                new[] { makeDirectRow(asmKey, asmPath, "assembly", false) }, true), "replan rejects hybrid bind");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }

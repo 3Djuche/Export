@@ -30,8 +30,27 @@ namespace AutoExport
     public sealed partial class AddIn
     {
         private const string WorkerExe = "AutoExport.Worker.exe";
-        // A fresh SolidWorks after this many parts: a long run in one SolidWorks is what has crashed it.
-        private const int PartsPerSolidWorks = 12;
+        // Restart background SolidWorks when private memory reaches this threshold (or after MaxPartsPerSolidWorks parts).
+        private const long RestartMemoryBytes = 2500L * 1024 * 1024;
+        private const int MaxPartsPerSolidWorks = 80;
+        private const int CheckMemoryEveryParts = 12;
+
+        private static long PrivateMemoryBytes(Process process)
+        {
+            if (process == null) return 0;
+            try
+            {
+                process.Refresh();
+                return process.PrivateMemorySize64;
+            }
+            catch (Exception) { return 0; }
+        }
+
+        private static bool NeedsRestart(Process process, int parts)
+        {
+            if (parts >= MaxPartsPerSolidWorks) return true;
+            return PrivateMemoryBytes(process) >= RestartMemoryBytes;
+        }
         // A SolidWorks that hasn't logged a step for this long is taken as stuck, closed, and started again.
         private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(10);
         // The background SolidWorks is kept this long after the last job, for the next export.
@@ -43,6 +62,30 @@ namespace AutoExport
         private int backgroundParts;
         private volatile bool jobRunning;
         private string backgroundDocument;
+        private DateTime backgroundScannedAt;
+
+        private sealed class DirectRow
+        {
+            public string Key { get; set; }
+            public string Path { get; set; }
+            public string Title { get; set; }
+            public string Name { get; set; }
+            public string Kind { get; set; }
+            public string Configuration { get; set; }
+            public int Quantity { get; set; }
+            public bool Virtual { get; set; }
+            // Non-plate sheet-metal flat item names from the foreground scan so WriteFlat skips redundant PlateFor lookups.
+            public List<string> SheetFlats { get; set; }
+        }
+
+        private sealed class DirectDrawing
+        {
+            public string Key { get; set; }
+            public string Path { get; set; }
+            public string Title { get; set; }
+            public string Name { get; set; }
+            public List<string> Models { get; set; }
+        }
 
         private sealed class BackgroundJob
         {
@@ -60,6 +103,226 @@ namespace AutoExport
             public string RunAt { get; set; }
             // "daily", "weekdays" or "weekly": after it runs, it's added again for the next such time (NextRun).
             public string Repeat { get; set; }
+            // Repeating runs after the first re-scan and re-plan outputs from disk so {date}, quantities, and new parts stay current.
+            public bool Replan { get; set; }
+            public bool IncludeDrawings { get; set; }
+            // Optional metadata so the worker can export standalone saved parts/drawings without opening the parent assembly.
+            public List<DirectRow> DirectRows { get; set; }
+            public List<DirectDrawing> DirectDrawings { get; set; }
+            // Source file paths per output row key so SkipUnchanged can pre-filter before launching SolidWorks.
+            public Dictionary<string, List<string>> DirectSources { get; set; }
+            // Flat-pattern fixed body map from the foreground scan so Direct Mode never calls AccessSelections on weldments during export.
+            public Dictionary<string, string> DirectFixedBodies { get; set; }
+        }
+
+        private static bool CanUseDirectMode(BackgroundJob job)
+        {
+            if (job == null || job.Outputs == null) return false;
+            return CanUseDirectMode(job, Enumerable.Range(0, job.Outputs.Length).ToList());
+        }
+
+        private static bool CanUseDirectMode(BackgroundJob job, IList<int> pendingIndices)
+        {
+            if (job == null || job.Replan || job.Outputs == null || pendingIndices == null || pendingIndices.Count == 0) return false;
+            var rows = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
+            if (job.DirectRows != null)
+                foreach (var row in job.DirectRows)
+                    if (row != null && !String.IsNullOrEmpty(row.Key)) rows[row.Key] = row;
+            var drawings = new Dictionary<string, DirectDrawing>(StringComparer.OrdinalIgnoreCase);
+            if (job.DirectDrawings != null)
+                foreach (var drawing in job.DirectDrawings)
+                    if (drawing != null && !String.IsNullOrEmpty(drawing.Key)) drawings[drawing.Key] = drawing;
+            if (rows.Count == 0 && drawings.Count == 0) return false;
+            foreach (int idx in pendingIndices)
+            {
+                if (idx < 0 || idx >= job.Outputs.Length) return false;
+                var output = job.Outputs[idx];
+                if (output == null || String.IsNullOrEmpty(output.Row)) return false;
+                if (output.Kind == "drawing")
+                {
+                    DirectDrawing drw;
+                    if (!drawings.TryGetValue(output.Row, out drw) || String.IsNullOrEmpty(drw.Path) || !File.Exists(drw.Path)) return false;
+                    // Drawings whose models aren't all known saved non-virtual models still need the assembly scan.
+                    if (drw.Models == null || drw.Models.Count == 0) return false;
+                    foreach (var modelKey in drw.Models)
+                    {
+                        DirectRow modelRow;
+                        if (!rows.TryGetValue(modelKey, out modelRow) || modelRow.Virtual || String.IsNullOrEmpty(modelRow.Path))
+                            return false;
+                    }
+                    continue;
+                }
+                if (output.Kind != "model" && output.Kind != "body" && output.Kind != "flat" && output.Kind != "flats") return false;
+                DirectRow row;
+                if (!rows.TryGetValue(output.Row, out row) || row.Virtual || String.IsNullOrEmpty(row.Path) || !File.Exists(row.Path))
+                    return false;
+                if (row.Kind != "part" && row.Kind != "assembly") return false;
+                if (row.Kind == "assembly" && output.Kind != "model") return false;
+            }
+            return true;
+        }
+
+        private static void PrepareDirect(Session current, BackgroundJob job)
+        {
+            current.DirectMode = true;
+            current.Document = null;
+            current.DocumentTitle = job.Title ?? Path.GetFileName(job.Document ?? "");
+            current.DirectSources = job.DirectSources;
+            current.Rows.Clear();
+            current.Drawings.Clear();
+            if (job.DirectRows != null)
+                foreach (var d in job.DirectRows)
+                {
+                    if (d == null || String.IsNullOrEmpty(d.Key)) continue;
+                    var row = new Row {
+                        Key = d.Key, Path = d.Path ?? "", Title = d.Title ?? "", Name = d.Name ?? "",
+                        Kind = d.Kind ?? "part", Configuration = d.Configuration ?? "", Quantity = d.Quantity, Virtual = d.Virtual
+                    };
+                    if (d.SheetFlats != null)
+                        foreach (var item in d.SheetFlats)
+                            row.Flats.Add(new Flat { Item = item ?? "", Plate = false });
+                    current.Rows[d.Key] = row;
+                }
+            if (job.DirectDrawings != null)
+                foreach (var d in job.DirectDrawings)
+                {
+                    if (d == null || String.IsNullOrEmpty(d.Key)) continue;
+                    current.Drawings[d.Key] = new DrawingRow {
+                        Key = d.Key, Path = d.Path ?? "", Title = d.Title ?? "", Name = d.Name ?? "",
+                        Models = d.Models == null ? new List<string>() : new List<string>(d.Models)
+                    };
+                }
+            if (job.DirectFixedBodies != null && job.DirectFixedBodies.Count > 0)
+                foreach (var pair in job.DirectFixedBodies)
+                    if (!String.IsNullOrEmpty(pair.Key)) FixedBodyNames[pair.Key] = pair.Value;
+            ExportLog.Note("  direct mode: skipping assembly scan (" + current.Rows.Count + " models, " + current.Drawings.Count + " drawings)");
+        }
+
+        // Hybrid mode for assembly jobs: opens the top-level .SLDASM once so all sub-assemblies and parts load into RAM
+        // in one shot (avoiding repeated cloud/network OpenDoc6 calls), then binds DirectRows + DirectFixedBodies
+        // directly to the loaded models without running the 35-45 s background Scan().
+        private static bool CanUseHybridBind(BackgroundJob job, IList<int> pendingIndices)
+        {
+            if (job == null || job.Replan || job.Outputs == null || pendingIndices == null || pendingIndices.Count == 0) return false;
+            if (String.IsNullOrEmpty(job.Document) || !job.Document.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) || !File.Exists(job.Document))
+                return false;
+            if (job.DirectRows == null || job.DirectRows.Count == 0) return false;
+            var rows = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in job.DirectRows)
+                if (row != null && !String.IsNullOrEmpty(row.Key)) rows[row.Key] = row;
+            var drawings = new Dictionary<string, DirectDrawing>(StringComparer.OrdinalIgnoreCase);
+            if (job.DirectDrawings != null)
+                foreach (var drawing in job.DirectDrawings)
+                    if (drawing != null && !String.IsNullOrEmpty(drawing.Key)) drawings[drawing.Key] = drawing;
+            bool hasAssembly = false;
+            var uniqueRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int idx in pendingIndices)
+            {
+                if (idx < 0 || idx >= job.Outputs.Length) return false;
+                var output = job.Outputs[idx];
+                if (output == null || String.IsNullOrEmpty(output.Row)) return false;
+                if (output.Kind == "asmflats") return false;
+                if (output.Kind == "drawing")
+                {
+                    DirectDrawing drw;
+                    if (!drawings.TryGetValue(output.Row, out drw) || String.IsNullOrEmpty(drw.Path) || !File.Exists(drw.Path)) return false;
+                    uniqueRows.Add(output.Row);
+                    continue;
+                }
+                DirectRow row;
+                if (!rows.TryGetValue(output.Row, out row)) return false;
+                if (row.Kind == "assembly") hasAssembly = true;
+                uniqueRows.Add(output.Row);
+            }
+            // For tiny 1-3 part selections with no assembly export, Pure Direct Mode avoids opening the parent assembly.
+            if (!hasAssembly && uniqueRows.Count <= 3 && CanUseDirectMode(job, pendingIndices)) return false;
+            return true;
+        }
+
+        private void OpenAndBind(Session current, BackgroundJob job)
+        {
+            backgroundScannedAt = DateTime.UtcNow;
+            int errors = 0, warnings = 0;
+            var model = app.OpenDoc6(job.Document, (int)swDocumentTypes_e.swDocASSEMBLY,
+                (int)swOpenDocOptions_e.swOpenDocOptions_Silent, job.Configuration ?? "", ref errors, ref warnings) as IModelDoc2;
+            if (model == null)
+                throw new InvalidOperationException("The background SolidWorks couldn't open " + Path.GetFileName(job.Document) + " (error " + errors + ").");
+            if (!String.IsNullOrEmpty(job.Configuration)) Activate(model, job.Configuration);
+            int activation = 0;
+            try { app.ActivateDoc3(model.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activation); } catch (COMException) { }
+
+            // Map every document SolidWorks just loaded in RAM by full path and title (1 COM call).
+            var byPath = new Dictionary<string, IModelDoc2>(StringComparer.OrdinalIgnoreCase);
+            var byTitle = new Dictionary<string, IModelDoc2>(StringComparer.OrdinalIgnoreCase);
+            Action<IModelDoc2> indexDoc = doc => {
+                if (doc == null) return;
+                string p = SafePath(doc);
+                if (!String.IsNullOrEmpty(p) && !byPath.ContainsKey(p)) byPath[p] = doc;
+                try
+                {
+                    string t = doc.GetTitle();
+                    if (!String.IsNullOrEmpty(t) && !byTitle.ContainsKey(t)) byTitle[t] = doc;
+                }
+                catch (COMException) { }
+            };
+            indexDoc(model);
+            try
+            {
+                var openDocs = app.GetDocuments() as object[];
+                if (openDocs != null)
+                    foreach (var doc in openDocs.OfType<IModelDoc2>()) indexDoc(doc);
+            }
+            catch (COMException) { }
+
+            // Populate rows/drawings from foreground scan metadata and bind loaded IModelDoc2 pointers.
+            PrepareDirect(current, job);
+            current.DirectMode = false;
+            current.Document = model;
+            current.DocumentTitle = job.Title ?? model.GetTitle();
+            var missingPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in current.Rows.Values)
+            {
+                IModelDoc2 found = null;
+                if (!String.IsNullOrEmpty(row.Path)) byPath.TryGetValue(row.Path, out found);
+                if (found == null && !String.IsNullOrEmpty(row.Title)) byTitle.TryGetValue(row.Title, out found);
+                if (found != null) row.Model = found;
+                else if (!String.IsNullOrEmpty(row.Path)) missingPaths.Add(row.Path);
+            }
+            // If any needed components were loaded lightweight, resolve only those components.
+            if (missingPaths.Count > 0 && model is IAssemblyDoc)
+            {
+                try
+                {
+                    var components = ((IAssemblyDoc)model).GetComponents(false) as object[] ?? new object[0];
+                    foreach (var comp in components.OfType<IComponent2>())
+                    {
+                        string compPath = "";
+                        try { compPath = comp.GetPathName() ?? ""; } catch (COMException) { }
+                        if (String.IsNullOrEmpty(compPath) || !missingPaths.Contains(compPath)) continue;
+                        try
+                        {
+                            int state = comp.GetSuppression2();
+                            if (state == (int)swComponentSuppressionState_e.swComponentLightweight ||
+                                state == (int)swComponentSuppressionState_e.swComponentFullyLightweight)
+                                comp.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
+                            var compModel = comp.GetModelDoc2() as IModelDoc2;
+                            if (compModel != null) indexDoc(compModel);
+                        }
+                        catch (COMException) { }
+                    }
+                    foreach (var row in current.Rows.Values)
+                    {
+                        if (row.Model != null) continue;
+                        IModelDoc2 found = null;
+                        if (!String.IsNullOrEmpty(row.Path)) byPath.TryGetValue(row.Path, out found);
+                        if (found == null && !String.IsNullOrEmpty(row.Title)) byTitle.TryGetValue(row.Title, out found);
+                        if (found != null) row.Model = found;
+                    }
+                }
+                catch (COMException) { }
+            }
+            int bound = current.Rows.Values.Count(r => r.Model != null);
+            ExportLog.Note("  hybrid mode: bound " + bound + " of " + current.Rows.Count + " loaded models (skipped assembly scan)");
         }
 
         // ---------------------------------------------------------------------------------------------------------
@@ -118,10 +381,63 @@ namespace AutoExport
             if (saved.Count > 0)
                 notes.Insert(0, "Saved " + (saved.Count == 1 ? saved[0] : saved.Count + " documents (" + String.Join(", ", saved.Take(3)) + (saved.Count > 3 ? ", ..." : "") + ")") + ".");
 
+            Func<Row, DirectRow> toDirectRow = r => new DirectRow {
+                Key = r.Key, Path = r.Path, Title = r.Title, Name = r.Name,
+                Kind = r.Kind, Configuration = r.Configuration, Quantity = r.Quantity, Virtual = r.Virtual,
+                SheetFlats = r.Flats == null ? null : r.Flats.Where(f => !f.Plate && !String.IsNullOrEmpty(f.Item)).Select(f => f.Item).Distinct().ToList()
+            };
+            var directRows = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
+            var directDrawings = new Dictionary<string, DirectDrawing>(StringComparer.OrdinalIgnoreCase);
+            foreach (var output in outputs)
+            {
+                if (output == null || String.IsNullOrEmpty(output.Row)) continue;
+                Row row;
+                DrawingRow drw;
+                if (output.Kind == "drawing" && current.Drawings.TryGetValue(output.Row, out drw))
+                {
+                    if (!directDrawings.ContainsKey(drw.Key))
+                        directDrawings[drw.Key] = new DirectDrawing {
+                            Key = drw.Key, Path = drw.Path, Title = drw.Title, Name = drw.Name,
+                            Models = drw.Models == null ? new List<string>() : new List<string>(drw.Models)
+                        };
+                    if (drw.Models != null)
+                        foreach (var modelKey in drw.Models)
+                        {
+                            Row modelRow;
+                            if (current.Rows.TryGetValue(modelKey, out modelRow) && !directRows.ContainsKey(modelRow.Key))
+                                directRows[modelRow.Key] = toDirectRow(modelRow);
+                        }
+                }
+                else if (current.Rows.TryGetValue(output.Row, out row) && !directRows.ContainsKey(row.Key))
+                {
+                    directRows[row.Key] = toDirectRow(row);
+                }
+            }
+
+            var directSources = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var output in outputs)
+            {
+                if (output == null || String.IsNullOrEmpty(output.Row) || directSources.ContainsKey(output.Row)) continue;
+                try
+                {
+                    Row srcRow;
+                    DrawingRow srcDrw = null;
+                    if (!current.Rows.TryGetValue(output.Row, out srcRow)) current.Drawings.TryGetValue(output.Row, out srcDrw);
+                    if (srcRow != null || srcDrw != null)
+                        directSources[output.Row] = SourceFiles(current, srcRow, srcDrw).Where(p => !String.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                }
+                catch (Exception) { }
+            }
+
             return new BackgroundJob {
                 SolidWorks = SolidWorksProgram(app.GetExecutablePath()), Document = document, Configuration = ActiveConfiguration(current.Document),
                 Settings = settings, Outputs = outputs, Build = Math.Max(1, Math.Min(100000, message.BuildQuantity)), Report = message.Report,
-                Title = current.DocumentTitle, Queued = DateTime.Now.ToString("s", CultureInfo.InvariantCulture)
+                Title = current.DocumentTitle, Queued = DateTime.Now.ToString("s", CultureInfo.InvariantCulture),
+                IncludeDrawings = outputs.Any(output => output.Kind == "drawing"),
+                DirectRows = directRows.Values.ToList(),
+                DirectDrawings = directDrawings.Values.ToList(),
+                DirectSources = directSources,
+                DirectFixedBodies = FixedBodyNames.Count > 0 ? new Dictionary<string, string>(FixedBodyNames, StringComparer.OrdinalIgnoreCase) : null
             };
         }
 
@@ -173,6 +489,7 @@ namespace AutoExport
             bool stopAsked = false;
             // A scan's progress goes to the window (not the log), at most once a second.
             current.ScanProgress = text => {
+                ExportLog.Touch();
                 if (lastSaid.Elapsed < TimeSpan.FromSeconds(1)) return;
                 doing = text;
                 lock (current.InputLock) { say(new { type = "progress", push = true, done = results.Count(result => result != null), total = outputs.Length, text }); lastSaid.Restart(); }
@@ -192,8 +509,65 @@ namespace AutoExport
             }) { IsBackground = true, Name = "Auto Export heartbeat" }.Start();
 
             ExportLog.Start("Background export of " + outputs.Length + " files from " + job.Document + " [" + job.Configuration + "]");
+            // Share one ExportRecord and FileInfo stamp cache across every chunk of this job.
+            current.SharedRecord = ExportRecord.Load();
+            current.FileStampCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // Each output is identified by its index; the ones still to do, in the window's order.
             var pending = Enumerable.Range(0, outputs.Length).ToList();
+
+            // Pre-filter unchanged outputs before starting SolidWorks or opening any document.
+            if (!job.Replan && settings.SkipUnchanged && job.DirectSources != null && job.DirectSources.Count > 0 && outputs.Length > 0)
+            {
+                string contentSettings = ContentSettings(settings, job.Build);
+                var rowMap = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
+                if (job.DirectRows != null)
+                    foreach (var d in job.DirectRows)
+                        if (d != null && !String.IsNullOrEmpty(d.Key)) rowMap[d.Key] = d;
+                var stampByRow = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                int preSkipped = 0;
+                foreach (int index in pending.ToList())
+                {
+                    var output = outputs[index];
+                    if (output == null || String.IsNullOrEmpty(output.Row) || String.IsNullOrEmpty(output.File)) continue;
+                    List<string> srcFiles;
+                    if (!job.DirectSources.TryGetValue(output.Row, out srcFiles) || srcFiles == null || srcFiles.Count == 0) continue;
+                    string sources;
+                    if (!stampByRow.TryGetValue(output.Row, out sources))
+                    {
+                        try { sources = FileStampsCached(srcFiles, current.FileStampCache); }
+                        catch (Exception) { sources = null; }
+                        stampByRow[output.Row] = sources;
+                    }
+                    if (sources == null) continue;
+                    try
+                    {
+                        DirectRow dr;
+                        rowMap.TryGetValue(output.Row, out dr);
+                        string config = output.Kind == "drawing" ? "" : (dr == null ? "" : dr.Configuration ?? "");
+                        int qty = output.Kind == "flats" && dr != null ? dr.Quantity : 0;
+                        string full = Path.GetFullPath(output.File);
+                        if (File.Exists(full) && current.SharedRecord.Get(full) == Stamp(sources, contentSettings, output.Kind, output.Format, output.Item, config, qty))
+                        {
+                            var res = Result("skipped", full, "Unchanged since its last export.");
+                            res["unchanged"] = true;
+                            res["seconds"] = 0.0;
+                            if (output.Kind == "drawing") res["drawing"] = true;
+                            results[index] = res;
+                            pending.Remove(index);
+                            preSkipped++;
+                        }
+                    }
+                    catch (Exception) { }
+                }
+                if (preSkipped > 0) ExportLog.Note("  pre-filter: " + preSkipped + " of " + outputs.Length + " unchanged (skipped before launching SolidWorks)");
+                if (pending.Count == 0)
+                {
+                    over.Set();
+                    ExportLog.FlushAndClose();
+                    var skippedAnswer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds);
+                    return Serializer().Serialize(skippedAnswer);
+                }
+            }
             // The SolidWorks kept from the last job, if it's still well.
             Process solidWorks = backgroundSolidWorks;
             backgroundSolidWorks = null;
@@ -202,66 +576,126 @@ namespace AutoExport
                 CloseSolidWorks(solidWorks, false);
                 solidWorks = null;
             }
-            else if (solidWorks != null && backgroundParts >= PartsPerSolidWorks)
+            else if (solidWorks != null && NeedsRestart(solidWorks, backgroundParts))
             {
+                long mb = PrivateMemoryBytes(solidWorks) / (1024 * 1024);
+                ExportLog.Note("  restarting background SolidWorks (" + backgroundParts + " parts, " + mb + " MB private memory)");
                 CloseSolidWorks(solidWorks, true);
                 solidWorks = null;
             }
             else if (solidWorks != null)
             {
                 ExportLog.Note("  using the SolidWorks already running in the background (process " + solidWorks.Id + ")");
-                // Another document's files are closed first; the same document's stay open (it opens at once).
-                try
+                // Another document's files are closed first; the same document's stay open only if nothing in it was saved on disk since.
+                bool stale = !String.Equals(backgroundDocument, job.Document, StringComparison.OrdinalIgnoreCase);
+                if (!stale)
                 {
-                    if (!String.Equals(backgroundDocument, job.Document, StringComparison.OrdinalIgnoreCase)) app.CloseAllDocuments(true);
+                    try
+                    {
+                        var openDocs = app.GetDocuments() as object[];
+                        if (openDocs != null)
+                            foreach (var doc in openDocs.OfType<IModelDoc2>())
+                            {
+                                string path = SafePath(doc);
+                                if (!String.IsNullOrEmpty(path) && File.Exists(path) && File.GetLastWriteTimeUtc(path) >= backgroundScannedAt.AddSeconds(-2))
+                                {
+                                    stale = true;
+                                    break;
+                                }
+                            }
+                    }
+                    catch (Exception) { stale = true; }
                 }
+                try { if (stale) app.CloseAllDocuments(true); }
                 catch (Exception) { }
             }
             backgroundSolidWorks = solidWorks;
-            bool scanned = false;
+            bool scanned = false, replanned = false;
             int starts = 0;
             // Set when the job stopped on an error partway (said with the answer).
             string stopped = null;
             jobRunning = true;
             try
             {
-                while (pending.Count > 0 && !stopAsked)
+                while ((pending.Count > 0 || (job.Replan && !replanned)) && !stopAsked)
                 {
                     if (solidWorks == null || solidWorks.HasExited)
                     {
-                        if (++starts > 2 + outputs.Length / PartsPerSolidWorks * 2 + 4)
+                        if (++starts > 2 + outputs.Length / CheckMemoryEveryParts * 2 + 4)
                             throw new InvalidOperationException("SolidWorks had to be started again too many times.");
                         status(starts == 1 ? "Starting SolidWorks in the background..." : "Starting SolidWorks again in the background, to carry on...");
                         solidWorks = backgroundSolidWorks = StartSolidWorks(job.SolidWorks);
                         backgroundParts = 0;
                         scanned = false;
                         // A moment to settle: a fresh SolidWorks once refused its first call ("the interface is unknown").
-                        Thread.Sleep(3000);
+                        Thread.Sleep(1000);
                     }
                     if (!scanned)
                     {
-                        status("Opening " + Path.GetFileName(job.Document) + " (a big assembly can take a few minutes)...");
-                        try { OpenAndScan(current, job, settings); }
-                        catch (COMException error)
+                        bool useHybrid = CanUseHybridBind(job, pending);
+                        bool useDirect = !useHybrid && CanUseDirectMode(job, pending);
+                        if (useHybrid)
                         {
-                            // A SolidWorks that lost its connection (a fresh one once answered "the interface is
-                            // unknown" a moment after starting) is started again, as after a crash.
-                            if (!SolidWorksGone(error.Message)) throw;
-                            ExportLog.Note("SolidWorks couldn't open " + Path.GetFileName(job.Document) + " (" + error.Message + "); starting it again.");
-                            CloseSolidWorks(solidWorks, false);
-                            solidWorks = backgroundSolidWorks = null;
-                            Thread.Sleep(3000);
-                            continue;
+                            status("Opening " + Path.GetFileName(job.Document) + " (skipping background scan)...");
+                            try { OpenAndBind(current, job); }
+                            catch (COMException error)
+                            {
+                                if (!SolidWorksGone(error.Message)) throw;
+                                ExportLog.Note("SolidWorks couldn't open " + Path.GetFileName(job.Document) + " (" + error.Message + "); starting it again.");
+                                CloseSolidWorks(solidWorks, false);
+                                solidWorks = backgroundSolidWorks = null;
+                                Thread.Sleep(3000);
+                                continue;
+                            }
+                            backgroundDocument = job.Document;
+                            scanned = true;
                         }
-                        backgroundDocument = job.Document;
-                        scanned = true;
+                        else if (useDirect)
+                        {
+                            status("Preparing " + Plural(pending.Count, "file") + " directly (skipping assembly scan)...");
+                            PrepareDirect(current, job);
+                            scanned = true;
+                        }
+                        else
+                        {
+                            current.DirectMode = false;
+                            current.DirectSources = null;
+                            status("Opening " + Path.GetFileName(job.Document) + " (a big assembly can take a few minutes)...");
+                            try { OpenAndScan(current, job, settings); }
+                            catch (COMException error)
+                            {
+                                // A SolidWorks that lost its connection (a fresh one once answered "the interface is
+                                // unknown" a moment after starting) is started again, as after a crash.
+                                if (!SolidWorksGone(error.Message)) throw;
+                                ExportLog.Note("SolidWorks couldn't open " + Path.GetFileName(job.Document) + " (" + error.Message + "); starting it again.");
+                                CloseSolidWorks(solidWorks, false);
+                                solidWorks = backgroundSolidWorks = null;
+                                Thread.Sleep(3000);
+                                continue;
+                            }
+                            backgroundDocument = job.Document;
+                            scanned = true;
+                        }
+                        if (job.Replan && !replanned)
+                        {
+                            replanned = true;
+                            string[][] plannedReport;
+                            outputs = PlanOutputs(current, settings, job.Build, job.IncludeDrawings, out plannedReport);
+                            job.Outputs = outputs;
+                            job.Report = plannedReport;
+                            results = new Dictionary<string, object>[outputs.Length];
+                            crashes = new int[outputs.Length];
+                            pending = Enumerable.Range(0, outputs.Length).ToList();
+                            current.ProgressTotal = outputs.Length;
+                            ExportLog.Note("  re-planned " + outputs.Length + " files for background export");
+                        }
                         if (stopAsked) break;
                     }
 
                     // The next few parts' files (each part's files together, as the add-in exports them).
                     var rowsInChunk = new List<string>();
                     var chunk = new List<int>();
-                    int room = Math.Max(1, PartsPerSolidWorks - backgroundParts);
+                    int room = Math.Max(1, Math.Min(CheckMemoryEveryParts, MaxPartsPerSolidWorks - backgroundParts));
                     foreach (int index in pending)
                     {
                         string row = outputs[index].Row ?? "";
@@ -301,7 +735,7 @@ namespace AutoExport
                     // Gone, not answering, or still running with the assembly no longer open in it (it was found
                     // emptied once, partway through a run): any of these starts a fresh SolidWorks.
                     bool exited = solidWorks.HasExited, answers = !exited && Responds(app);
-                    bool emptied = answers && !IsOpen(current.Document);
+                    bool emptied = answers && !current.DirectMode && !IsOpen(current.Document);
                     bool faulted = answers && !emptied && current.SolidWorksFaulted;
                     bool crashed = exited || !answers || emptied || faulted;
                     if (emptied) ExportLog.Note("SolidWorks is still running but the assembly is no longer open in it.");
@@ -335,10 +769,11 @@ namespace AutoExport
                         CloseSolidWorks(solidWorks, emptied || faulted);
                         solidWorks = backgroundSolidWorks = null;
                     }
-                    else if (pending.Count > 0 && !stopAsked && backgroundParts >= PartsPerSolidWorks)
+                    else if (pending.Count > 0 && !stopAsked && NeedsRestart(solidWorks, backgroundParts))
                     {
+                        long mb = PrivateMemoryBytes(solidWorks) / (1024 * 1024);
                         // A fresh SolidWorks for the next parts.
-                        status("Starting a fresh SolidWorks for the next parts...");
+                        status("Starting a fresh SolidWorks for the next parts (" + backgroundParts + " parts, " + mb + " MB)...");
                         CloseSolidWorks(solidWorks, true);
                         solidWorks = backgroundSolidWorks = null;
                     }
@@ -359,6 +794,10 @@ namespace AutoExport
             {
                 jobRunning = false;
                 over.Set();
+                try { if (current.SharedRecord != null) current.SharedRecord.Save(); } catch (Exception) { }
+                current.SharedRecord = null;
+                current.FileStampCache = null;
+                ExportLog.FlushAndClose();
             }
 
             int shown = Interlocked.Exchange(ref windowsHidden, 0);
@@ -427,6 +866,7 @@ namespace AutoExport
         // Opens the job's document in the background SolidWorks, in its configuration, and scans it.
         private void OpenAndScan(Session current, BackgroundJob job, ExportSettings settings)
         {
+            backgroundScannedAt = DateTime.UtcNow;
             int errors = 0, warnings = 0;
             int type = job.Document.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? (int)swDocumentTypes_e.swDocASSEMBLY : (int)swDocumentTypes_e.swDocPART;
             var model = app.OpenDoc6(job.Document, type, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, job.Configuration ?? "", ref errors, ref warnings) as IModelDoc2;
@@ -455,6 +895,8 @@ namespace AutoExport
             return Path.Combine(reported, "SLDWORKS.exe");
         }
 
+        private IntPtr backgroundJobObject;
+
         private Process StartSolidWorks(string executable)
         {
             executable = SolidWorksProgram(executable);
@@ -463,21 +905,30 @@ namespace AutoExport
             var process = Process.Start(new ProcessStartInfo(executable, "/r") {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
             });
+            AttachToKillOnCloseJob(process);
             var started = Stopwatch.StartNew();
             ISldWorks solidWorks = null;
-            while (solidWorks == null)
+            try
             {
-                if (process.HasExited) throw new InvalidOperationException("SolidWorks closed while starting (exit code " + process.ExitCode + ").");
-                if (started.Elapsed > TimeSpan.FromMinutes(5)) { try { process.Kill(); } catch (Exception) { } throw new InvalidOperationException("SolidWorks didn't start within 5 minutes."); }
-                Thread.Sleep(1000);
-                solidWorks = FromRunningObjects(process.Id);
+                while (solidWorks == null)
+                {
+                    if (process.HasExited) throw new InvalidOperationException("SolidWorks closed while starting (exit code " + process.ExitCode + ").");
+                    if (started.Elapsed > TimeSpan.FromMinutes(5)) { throw new InvalidOperationException("SolidWorks didn't start within 5 minutes."); }
+                    Thread.Sleep(250);
+                    solidWorks = FromRunningObjects(process.Id);
+                }
+                // SolidWorks says when it has finished starting (add-ins loaded); older versions don't, so it's given a moment.
+                while (started.Elapsed < TimeSpan.FromMinutes(5))
+                {
+                    var done = LateGet(solidWorks, "StartupProcessCompleted");
+                    if (!(done is bool) || (bool)done) break;
+                    Thread.Sleep(250);
+                }
             }
-            // SolidWorks says when it has finished starting (add-ins loaded); older versions don't, so it's given a moment.
-            while (started.Elapsed < TimeSpan.FromMinutes(5))
+            catch
             {
-                var done = LateGet(solidWorks, "StartupProcessCompleted");
-                if (!(done is bool) || (bool)done) break;
-                Thread.Sleep(1000);
+                try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
+                throw;
             }
             try { solidWorks.Visible = false; } catch (COMException) { }
             try { solidWorks.UserControl = false; } catch (COMException) { }
@@ -530,7 +981,9 @@ namespace AutoExport
             public int MessagePending(IntPtr callee, int tickCount, int pendingType) { return 2; }
         }
 
-        // Hides every visible top-level window of process `id`, noting each new one in the log.
+        // Cloaks every visible top-level window of process `id` off-screen and fully transparent (alpha = 0,
+        // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) instead of SW_HIDE, so the user never sees it or loses focus while
+        // SolidWorks keeps a live Win32/OpenGL window context for ExportToDWG2.
         private static void HideWindows(int id, HashSet<IntPtr> noted)
         {
             var found = new List<IntPtr>();
@@ -542,26 +995,91 @@ namespace AutoExport
             }, IntPtr.Zero);
             foreach (var window in found)
             {
-                ShowWindow(window, 0);   // SW_HIDE
+                RECT rect;
+                bool alreadyOffscreen = noted.Contains(window) && GetWindowRect(window, out rect) && rect.Left <= -16000;
+                if (alreadyOffscreen) continue;
+                try
+                {
+                    long exStyle = GetWindowLongPtr(window, -20).ToInt64(); // GWL_EXSTYLE
+                    long cloakedStyle = (exStyle | 0x00080000L | 0x00000080L | 0x08000000L) & ~0x00040000L; // +LAYERED, +TOOLWINDOW, +NOACTIVATE, -APPWINDOW
+                    if (cloakedStyle != exStyle) SetWindowLongPtr(window, -20, new IntPtr(cloakedStyle));
+                    SetLayeredWindowAttributes(window, 0, 0, 0x2); // LWA_ALPHA = 0 (invisible)
+                    SetWindowPos(window, IntPtr.Zero, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010); // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                }
+                catch (Exception)
+                {
+                    ShowWindow(window, 0);   // fallback SW_HIDE
+                }
                 Interlocked.Increment(ref windowsHidden);
                 if (noted.Add(window))
                 {
                     var title = new StringBuilder(256);
                     GetWindowText(window, title, title.Capacity);
-                    ExportLog.Note("  hid a SolidWorks window that showed: \"" + title + "\"");
+                    ExportLog.Note("  cloaked a SolidWorks window off-screen: \"" + title + "\"");
                 }
             }
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
         private delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
         [DllImport("user32.dll")] private static extern int GetWindowThreadProcessId(IntPtr window, out int processId);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT rect);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
+        [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr window, uint crKey, byte bAlpha, uint dwFlags);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
 
         [DllImport("ole32.dll")] private static extern int CoRegisterMessageFilter(IOleMessageFilter filter, out IOleMessageFilter previous);
         [DllImport("ole32.dll")] private static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
         [DllImport("ole32.dll")] private static extern int CreateBindCtx(int reserved, out IBindCtx context);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string name);
+        [DllImport("kernel32.dll")] private static extern bool SetInformationJobObject(IntPtr hJob, int infoType, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo, uint cbJobObjectInfoLength);
+        [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IO_COUNTERS { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+
+        private void AttachToKillOnCloseJob(Process process)
+        {
+            try
+            {
+                if (backgroundJobObject == IntPtr.Zero)
+                {
+                    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+                    if (job != IntPtr.Zero)
+                    {
+                        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                        info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                        if (SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
+                            backgroundJobObject = job;
+                    }
+                }
+                if (backgroundJobObject != IntPtr.Zero) AssignProcessToJobObject(backgroundJobObject, process.Handle);
+            }
+            catch (Exception) { }
+        }
 
         // The SolidWorks of process `id`, as it registers itself ("SolidWorks_PID_<id>"), or null until it has.
         private static ISldWorks FromRunningObjects(int id)
@@ -570,18 +1088,23 @@ namespace AutoExport
             if (GetRunningObjectTable(0, out table) != 0 || table == null) return null;
             IEnumMoniker monikers;
             table.EnumRunning(out monikers);
+            if (monikers == null) return null;
             var one = new IMoniker[1];
             string wanted = "SolidWorks_PID_" + id.ToString(CultureInfo.InvariantCulture);
             while (monikers.Next(1, one, IntPtr.Zero) == 0)
             {
-                IBindCtx context;
-                CreateBindCtx(0, out context);
-                string name;
-                one[0].GetDisplayName(context, null, out name);
-                if (name == null || name.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                object found;
-                table.GetObject(one[0], out found);
-                return found as ISldWorks;
+                try
+                {
+                    IBindCtx context;
+                    CreateBindCtx(0, out context);
+                    string name;
+                    one[0].GetDisplayName(context, null, out name);
+                    if (name == null || name.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    object found;
+                    table.GetObject(one[0], out found);
+                    return found as ISldWorks;
+                }
+                catch (Exception) { }
             }
             return null;
         }

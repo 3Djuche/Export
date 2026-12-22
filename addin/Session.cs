@@ -83,6 +83,13 @@ namespace AutoExport
             // Set (in the background SolidWorks) when SolidWorks failed inside a call: the export stops there, and the
             // files not yet written are exported in a fresh SolidWorks.
             public bool SolidWorksFaulted;
+            // True when the background worker exports standalone saved parts/drawings directly without opening the parent assembly.
+            public bool DirectMode;
+            // Shared across chunks in a background export job so ExportRecord and FileInfo stamps are reused once per job.
+            internal ExportRecord SharedRecord;
+            internal Dictionary<string, string> FileStampCache;
+            // Precomputed source file lists per row key for Direct Mode (avoids needing the full assembly scan for SkipUnchanged stamps).
+            internal Dictionary<string, List<string>> DirectSources;
 
             public void Focus()
             {
@@ -187,6 +194,11 @@ namespace AutoExport
             current.Input.WriteLine(payload);
             session = current;
             StartDocumentWatcher(current);
+            if (!settings.ExportInMySolidWorks)
+            {
+                // Pre-warm the background SolidWorks instance while the user chooses rows and formats.
+                new System.Threading.Thread(() => StartWarmBackground()) { IsBackground = true, Name = "Auto Export pre-warm" }.Start();
+            }
 
             var reader = new System.Threading.Thread(() => {
                 try

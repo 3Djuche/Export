@@ -17,6 +17,9 @@ namespace AutoExport
         {
             var messages = new List<string>();
             var documents = paths.Select(path => Read(path)).ToList();
+            // Combine mutates documents[0] in place; clear the single-entry cache before modifying it.
+            lastDoc = null;
+            lastDocPath = null;
             if (documents.Any(document => Entities(document).Any(placed => placed.Item.Type == "INSERT")))
                 throw new InvalidOperationException("SolidWorks wrote these flat patterns with blocks, which can't be combined into one file.");
             var target = documents[0];
@@ -43,7 +46,14 @@ namespace AutoExport
             var handles = new Handles(target);
             var entities = target.Find("ENTITIES").Items;
             string owner = entities.Select(item => item.Get(330)).FirstOrDefault(value => value != null);
-            foreach (var item in entities) Translate(item, offsets[0][0], offsets[0][1], entities);
+            double curSign = 1;
+            foreach (var item in entities)
+            {
+                if (item.Type == "POLYLINE") curSign = Sign(item, entities);
+                double itemSign = item.Type == "VERTEX" || item.Type == "SEQEND" ? curSign : Sign(item, entities);
+                Translate(item, offsets[0][0], offsets[0][1], itemSign);
+                if (item.Type == "SEQEND") curSign = 1;
+            }
             for (int i = 1; i < documents.Count; i++)
             {
                 if (boxes[i] == null) continue;
@@ -76,7 +86,14 @@ namespace AutoExport
                         string mapped;
                         pair.Value = renumbered.TryGetValue(pair.Text, out mapped) ? mapped : owner ?? pair.Value;
                     }
-                foreach (var copy in copied) Translate(copy, offsets[i][0], offsets[i][1], copied);
+                double copySign = 1;
+                foreach (var copy in copied)
+                {
+                    if (copy.Type == "POLYLINE") copySign = Sign(copy, copied);
+                    double itemSign = copy.Type == "VERTEX" || copy.Type == "SEQEND" ? copySign : Sign(copy, copied);
+                    Translate(copy, offsets[i][0], offsets[i][1], itemSign);
+                    if (copy.Type == "SEQEND") copySign = 1;
+                }
                 entities.AddRange(copied);
             }
             if (labeled)
@@ -161,10 +178,9 @@ namespace AutoExport
             return z < 0 ? -1 : 1;
         }
 
-        private static void Translate(Item item, double dx, double dy, IList<Item> siblings)
+        private static void Translate(Item item, double dx, double dy, double sign)
         {
             if (dx == 0 && dy == 0) return;
-            double sign = Sign(item, siblings);
             foreach (var pair in item.Pairs)
             {
                 if (pair.Code < 10 || pair.Code > 28 || (pair.Code > 18 && pair.Code < 20) || Vector(item.Type, pair.Code)) continue;
@@ -186,17 +202,24 @@ namespace AutoExport
             // An old-style POLYLINE's vertices, with each one's bulge, until its SEQEND.
             var vertices = new List<double[]>();
             bool closedPolyline = false;
+            double polylineSign = 1;
             foreach (var item in items)
             {
-                if (item.Type == "POLYLINE") { vertices.Clear(); closedPolyline = (ParseInt(item.Get(70)) & 1) != 0; }
+                if (item.Type == "POLYLINE")
+                {
+                    vertices.Clear();
+                    closedPolyline = (ParseInt(item.Get(70)) & 1) != 0;
+                    polylineSign = Sign(item, items);
+                }
                 if (item.Type == "SEQEND")
                 {
-                    AddBulges(vertices, closedPolyline, Sign(item, items), add);
+                    AddBulges(vertices, closedPolyline, polylineSign, add);
                     vertices.Clear();
+                    polylineSign = 1;
                     continue;
                 }
                 if (item.Type == "HATCH") continue;
-                double sign = Sign(item, items);
+                double sign = item.Type == "VERTEX" ? polylineSign : Sign(item, items);
                 if (item.Type == "LWPOLYLINE") AddBulges(LightVertices(item), (ParseInt(item.Get(70)) & 1) != 0, sign, add);
                 if (item.Type == "VERTEX")
                     vertices.Add(new[] { Parse(item.Get(10) ?? "NaN"), Parse(item.Get(20) ?? "NaN"), Parse(item.Get(42) ?? "0") });
@@ -307,7 +330,7 @@ namespace AutoExport
         }
 
         // A layer name DXF accepts.
-        private static string Clean(string name, string fallback)
+        internal static string Clean(string name, string fallback)
         {
             var text = new string((name ?? "").Where(c => c > 31 && c < 127 && "<>/\\\":;?*|=,`".IndexOf(c) < 0).ToArray()).Trim();
             return text.Length == 0 ? fallback : text.Length > 64 ? text.Substring(0, 64) : text;

@@ -51,11 +51,13 @@ static partial class AddInTests
             File.SetLastWriteTimeUtc(part, new DateTime(2026, 12, 2, 8, 0, 0, DateTimeKind.Utc));
             True((string)Call("FileStamps", new List<string> { part, other }) != first, "saved again");
 
-            string stamp = (string)Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item1");
-            Equal(stamp, Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item1"));
-            True(stamp != (string)Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item2"), "another item");
-            True(stamp != (string)Call("Stamp", first, "{}", "flat", "dwg", "Cut-List-Item1"), "another format");
-            True(stamp != (string)Call("Stamp", first, "{\"Build\":2}", "flat", "dxf", "Cut-List-Item1"), "other settings");
+            string stamp = (string)Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item1", "Short", 1);
+            Equal(stamp, Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item1", "Short", 1));
+            True(stamp != (string)Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item2", "Short", 1), "another item");
+            True(stamp != (string)Call("Stamp", first, "{}", "flat", "dwg", "Cut-List-Item1", "Short", 1), "another format");
+            True(stamp != (string)Call("Stamp", first, "{\"Build\":2}", "flat", "dxf", "Cut-List-Item1", "Short", 1), "other settings");
+            True(stamp != (string)Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item1", "Long", 1), "another configuration");
+            True(stamp != (string)Call("Stamp", first, "{}", "flat", "dxf", "Cut-List-Item1", "Short", 4), "another quantity");
         }
         finally { Directory.Delete(folder, true); }
     }

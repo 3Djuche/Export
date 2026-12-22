@@ -25,35 +25,46 @@ namespace AutoExport
         // metal) needs the right flat-pattern feature selected first, or SolidWorks stops and asks which one; it's found
         // through its fixed face, whose body belongs to the cut-list item. A DXF with bend lines is then finished:
         // bend lines on their own layer, and bend notes if asked for. Returns anything worth telling about the file.
-        private static List<string> WriteFlat(IModelDoc2 model, Row row, string item, string file, ExportSettings settings)
+        private static List<string> WriteFlat(IModelDoc2 model, Row row, string item, string file, ExportSettings settings,
+            bool skipRestore = false, List<CutListItem> preReadItems = null, List<IFeature> preReadFlatPatterns = null)
         {
             var messages = new List<string>();
             var part = model as IPartDoc;
             if (part == null) throw new InvalidOperationException(row.Title + " isn't a part, so it has no flat pattern.");
-            // A plate: its face, as SolidWorks exports faces. It has no bend lines to finish.
-            ExportLog.Note("  reading the cut list");
-            var plate = PlateFor(model, part, item);
-            if (plate != null)
+            // Only query PlateFor when the scan didn't already identify this item as a sheet-metal flat pattern.
+            var items = preReadItems ?? SheetMetalItems(model);
+            bool knownSheet = !String.IsNullOrEmpty(item) && row.Flats != null &&
+                row.Flats.Any(flat => String.Equals(flat.Item, item, StringComparison.Ordinal) && !flat.Plate);
+            if (!knownSheet)
             {
-                WritePlate(model, part, plate, String.IsNullOrEmpty(item) ? row.Title : item, file);
-                return messages;
+                ExportLog.Note("  reading the cut list");
+                var plate = PlateFor(model, part, item);
+                if (plate != null)
+                {
+                    WritePlate(model, part, plate, String.IsNullOrEmpty(item) ? row.Title : item, file);
+                    return messages;
+                }
             }
-            var items = SheetMetalItems(model);
             var bodies = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             if (items.Count == 0 && SheetBodies(bodies) == 0)
                 throw new InvalidOperationException(row.Title + " [" + row.Configuration + "] has no sheet-metal bodies.");
-            var flatPatterns = FlatPatternFeatures(model);
+            var flatPatterns = preReadFlatPatterns ?? FlatPatternFeatures(model);
             ExportLog.Note("  " + flatPatterns.Count + " flat patterns, " + items.Count + " sheet-metal cut-list items");
             IFeature flatPattern = flatPatterns.Count == 1 ? flatPatterns[0] : null;
-            if (flatPatterns.Count > 1)
+            if (!String.IsNullOrEmpty(item) && (flatPatterns.Count > 1 || items.Count > 1))
             {
                 ExportLog.Note("  finding the flat pattern of " + item);
-                var match = String.IsNullOrEmpty(item) ? null : items.FirstOrDefault(candidate => candidate.Feature.Name == item);
+                var match = items.FirstOrDefault(candidate => candidate.Feature.Name == item);
                 if (match == null) throw new InvalidOperationException("Cut-list item " + item + " is no longer in " + row.Title + ". Click Refresh.");
                 flatPattern = FlatPatternFor(model, flatPatterns, match.Bodies);
                 if (flatPattern == null)
                     throw new InvalidOperationException("Couldn't tell which of " + row.Title + "'s flat patterns is " + item +
                         ", so it wasn't exported. Check that each sheet-metal body has its own flat pattern, then click Refresh.");
+            }
+            else if (String.IsNullOrEmpty(item) && flatPatterns.Count > 1)
+            {
+                flatPattern = bodies == null ? null : FlatPatternFor(model, flatPatterns, bodies);
+                if (flatPattern == null) flatPattern = flatPatterns[0];
             }
 
             // Only a part with several flat patterns needs one selected; a single-body part exports as it always has.
@@ -64,29 +75,87 @@ namespace AutoExport
             if (!finishing || !dxf)
             {
                 if (finishing) messages.Add("Bend line styling and notes are added to DXF files only.");
-                ExportFlat(model, part, selected, file, options);
+                // Pre-unsuppress the flat pattern so ExportSheetMetalFile skips the folded attempt that fails on newly opened parts.
+                var target = flatPattern ?? flatPatterns.FirstOrDefault();
+                bool targetWasSuppressed = false, targetFlattened = false;
+                if (target != null)
+                    try { targetWasSuppressed = target.IsSuppressed(); } catch (COMException) { }
+                try
+                {
+                    if (targetWasSuppressed && target != null)
+                        try
+                        {
+                            ExportLog.Note("    flattening " + target.Name + " once for export");
+                            if (target.SetSuppression2((int)swFeatureSuppressionAction_e.swUnSuppressFeature,
+                                (int)swInConfigurationOpts_e.swThisConfiguration, null))
+                            {
+                                targetFlattened = true;
+                                LateCall(model, "EditRebuild3");
+                            }
+                        }
+                        catch (COMException) { }
+                    ExportFlat(model, part, selected, file, options);
+                }
+                finally
+                {
+                    if (!skipRestore && targetFlattened && target != null)
+                        try
+                        {
+                            ExportLog.Note("    suppressing " + target.Name + " again");
+                            target.SetSuppression2((int)swFeatureSuppressionAction_e.swSuppressFeature,
+                                (int)swInConfigurationOpts_e.swThisConfiguration, null);
+                            LateCall(model, "EditRebuild3");
+                        }
+                        catch (Exception) { }
+                }
                 return messages;
             }
 
-            // SolidWorks' export comes first, while the part is as the user left it; then the bend lines are read from
-            // the flat pattern's sketch (and, for notes, their angles and radii). Where they land in that export picks
-            // out the bend lines; when that can't be told for certain, a second export without bend lines does (the lines
-            // only in the first are the bend lines).
+            // Read folded bend metadata first (PartBends requires the folded body faces), then unsuppress the target
+            // flat pattern once across ExportToDWG2 + ReadBends (+ fallback export if needed) and restore it in finally.
             string stem = Path.Combine(Path.GetTempPath(), "auto-export-" + Guid.NewGuid().ToString("N"));
             string without = stem + "-without.dxf", with = stem + "-with.dxf";
+            var bendSource = flatPattern ?? flatPatterns.FirstOrDefault();
+            List<BendInfo> folded = null;
+            string partNote = null;
+            bool wasSuppressed = false, flattenedHere = false;
             try
             {
+                if (bendSource != null)
+                {
+                    try { wasSuppressed = bendSource.IsSuppressed(); } catch (COMException) { }
+                    if (settings.BendNotes)
+                        try
+                        {
+                            ExportLog.Note("    reading the part's bends" + (wasSuppressed ? " (folded)" : ""));
+                            folded = PartBends(model, bendSource, out partNote);
+                        }
+                        catch (Exception error) { ExportLog.Note("    the part's bends couldn't be read: " + error.Message); }
+                    if (wasSuppressed)
+                        try
+                        {
+                            ExportLog.Note("    flattening " + bendSource.Name + " once for export and bend notes");
+                            if (bendSource.SetSuppression2((int)swFeatureSuppressionAction_e.swUnSuppressFeature,
+                                (int)swInConfigurationOpts_e.swThisConfiguration, null))
+                            {
+                                flattenedHere = true;
+                                LateCall(model, "EditRebuild3");
+                            }
+                        }
+                        catch (COMException) { }
+                }
+
                 var style = new BendStyle {
                     Restyle = settings.BendStyling, Layer = settings.BendLayer, Color = settings.BendColor, Linetype = settings.BendLinetype,
                     Lineweight = settings.BendLineweight, Notes = settings.BendNotes, NoteHeight = settings.BendNoteHeight,
-                    NoteFormat = settings.BendNoteFormat
+                    NoteFormat = settings.BendNoteFormat, SplitDirection = settings.BendSplitDirection,
+                    DownLayer = settings.BendDownLayer, DownColor = settings.BendDownColor, DownLinetype = settings.BendDownLinetype
                 };
                 ExportFlat(model, part, selected, with, options | FlatBendLines);
 
                 string problem;
-                var bendSource = flatPattern ?? flatPatterns.FirstOrDefault();
                 ExportLog.Note("  reading bends of " + (bendSource == null ? "(no flat pattern)" : bendSource.Name));
-                var bends = ReadBends(model, bendSource, settings.BendNotes, out problem);
+                var bends = ReadBends(model, bendSource, settings.BendNotes, out problem, folded, partNote);
                 ExportLog.Note("  " + bends.Count + " bend lines" + (problem == null ? "" : " (" + problem + ")"));
                 if (problem != null && settings.BendNotes) messages.Add(problem);
                 // No bends (a flat body): SolidWorks' export is the file; there are no bend lines to style or note.
@@ -114,6 +183,15 @@ namespace AutoExport
             }
             finally
             {
+                if (!skipRestore && flattenedHere && bendSource != null)
+                    try
+                    {
+                        ExportLog.Note("    suppressing " + bendSource.Name + " again");
+                        bendSource.SetSuppression2((int)swFeatureSuppressionAction_e.swSuppressFeature,
+                            (int)swInConfigurationOpts_e.swThisConfiguration, null);
+                        LateCall(model, "EditRebuild3");
+                    }
+                    catch (Exception) { }
                 foreach (var temporary in new[] { without, with })
                     try { if (File.Exists(temporary)) File.Delete(temporary); } catch (Exception) { }
             }
@@ -167,12 +245,14 @@ namespace AutoExport
             string stem = Path.Combine(Path.GetTempPath(), "auto-export-" + Guid.NewGuid().ToString("N"));
             try
             {
+                var cachedSheetItems = SheetMetalItems(model);
+                var cachedFlatPatterns = FlatPatternFeatures(model);
                 foreach (var item in items)
                 {
                     string name = item.Name;
                     string path = stem + "-" + (paths.Count + 1) + ".dxf";
                     paths.Add(path);
-                    foreach (var note in WriteFlat(model, row, name, path, settings)) messages.Add(name + ": " + note);
+                    foreach (var note in WriteFlat(model, row, name, path, settings, false, cachedSheetItems, cachedFlatPatterns)) messages.Add(name + ": " + note);
                     int quantity = item.Bodies * Math.Max(1, row.Quantity) * Math.Max(1, build);
                     labels.Add(settings.LabelCombined
                         ? (String.IsNullOrWhiteSpace(item.Description) ? name : item.Description.Trim()) + "  QTY " + quantity : "");
@@ -327,8 +407,12 @@ namespace AutoExport
             // whichever way it's tried: flattened first, 102 of 257 in the export log; folded first, 4 of 4 new parts on
             // 2026-12-03. The second try has always worked. The last resort, never yet needed, gives the part a window of
             // its own, rebuilds it in full and selects its flat pattern.
+            // When targets are already flattened (unsuppressed by WriteFlat), skip the folded attempt and export directly.
+            bool alreadyFlat = targets.Count > 0 && targets.All(target => {
+                try { return !target.IsSuppressed(); } catch (COMException) { return false; }
+            });
             var tries = new[] { "folded", "with the part flattened", "in a window of its own, rebuilt in full, flat pattern selected" };
-            for (int attempt = 0; attempt < tries.Length; attempt++)
+            for (int attempt = alreadyFlat ? 1 : 0; attempt < tries.Length; attempt++)
             {
                 var flattened = new List<IFeature>();
                 if (attempt == 0) { LateCall(model, "EditRebuild3"); LateCall(model, "GraphicsRedraw2"); }
@@ -450,12 +534,21 @@ namespace AutoExport
         // from one scan through its exports (FixedBodyNames, cleared when a scan starts). Reading it can take
         // AccessSelections, which opens the feature for editing; SolidWorks has crashed in that step on weldments
         // during exports, so it's done as seldom as it can be, and never again while the part is flattened.
-        private static readonly Dictionary<string, string> FixedBodyNames = new Dictionary<string, string>();
+        private static readonly Dictionary<string, string> FixedBodyNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        internal static string FixedBodyKey(string title, string config, string featureName)
+        {
+            if (String.IsNullOrEmpty(title) || String.IsNullOrEmpty(featureName)) return "";
+            string baseTitle = title;
+            if (baseTitle.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                baseTitle = baseTitle.Substring(0, baseTitle.Length - 7);
+            return baseTitle + "|" + (config ?? "") + "|" + featureName;
+        }
 
         private static string FixedBodyName(IModelDoc2 model, IFeature feature)
         {
             string key = "";
-            try { key = model.GetTitle() + "|" + ActiveConfiguration(model) + "|" + feature.Name; } catch (COMException) { }
+            try { key = FixedBodyKey(model.GetTitle(), ActiveConfiguration(model), feature.Name); } catch (COMException) { }
             string name;
             if (key.Length > 0 && FixedBodyNames.TryGetValue(key, out name)) return name;
             ExportLog.Note("    reading which body " + feature.Name + " flattens");
