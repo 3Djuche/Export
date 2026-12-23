@@ -51,6 +51,12 @@ namespace AutoExport
             // Existing files: "replace", "skip" or "number".
             public string Conflict { get; set; }
             public int StepAP { get; set; }
+            // Fast STEP: use AP203 geometry-only and skip appearances/face-edge properties/periodic splits for faster export.
+            public bool FastStep { get; set; }
+            // Reuse cached exports for unchanged parts across folders (%LOCALAPPDATA%\AutoExport\cache).
+            public bool UseExportCache { get; set; }
+            // Write flat-pattern and plate DXFs directly from SolidWorks face/curve geometry when safe (falls back to ExportToDWG2).
+            public bool DirectDxf { get; set; }
             public string DxfVersion { get; set; }
             public int FlatOptions { get; set; }
             public bool UncheckToolbox { get; set; }
@@ -93,6 +99,8 @@ namespace AutoExport
             public bool KeepOnTop { get; set; }
             // Export in the user's own SolidWorks instead of one of its own in the background (off: the background).
             public bool ExportInMySolidWorks { get; set; }
+            // Number of concurrent background SolidWorks instances for large jobs (1-4; default 2).
+            public int BackgroundWorkers { get; set; }
             // Leave files that would come out the same: still there, and nothing they're made from saved since (ExportRecord.cs).
             public bool SkipUnchanged { get; set; }
             // Check each flat-pattern DXF for what would cut wrong (DxfCheck.cs).
@@ -118,14 +126,14 @@ namespace AutoExport
                     NameTemplate = "{name}", FlatNameTemplate = "{name}_{item}",
                     BodyNameTemplate = "{name}_{item}", DrawingNameTemplate = "{name}", DrawingFormats = "pdf", FindOtherDrawings = false,
                     OutputLocation = "document", OutputFolder = "", Subfolder = "Exports", FolderPerFormat = true,
-                    FlatGrouping = "none", Conflict = "replace", StepAP = 214, DxfVersion = "R2000",
+                    FlatGrouping = "none", Conflict = "replace", StepAP = 214, FastStep = false, UseExportCache = true, DirectDxf = true, DxfVersion = "R2000",
                     FlatOptions = FlatGeometry | FlatBendLines, UncheckToolbox = true, UncheckExcluded = true,
                     IncludeSubassemblies = true, AllConfigurations = false, OpenFolder = false, Theme = "white", Font = "Segoe UI",
                     DisplayStyle = "edges", Shadows = false, Gloss = false, Cartoon = false, Perspective = false, PartColors = true,
                     LabelCombined = true, BendStyling = true, BendLayer = "BEND", BendColor = 1, BendLinetype = "CONTINUOUS", BendLineweight = 25,
                     BendNotes = false, BendNoteHeight = 3, BendNoteFormat = "{direction} {angle}° R{radius}",
                     BendSplitDirection = false, BendDownLayer = "BEND_DOWN", BendDownColor = 2, BendDownLinetype = "DASHED",
-                    ExportReport = false, ExportZip = false, KeepOnTop = true, CheckDxf = true, CombinePdf = false, NotifyWhenDone = true, PlateFlats = false, LibraryFolders = new List<string>(),
+                    ExportReport = false, ExportZip = false, KeepOnTop = true, BackgroundWorkers = 1, CheckDxf = true, CombinePdf = false, NotifyWhenDone = true, PlateFlats = false, LibraryFolders = new List<string>(),
                     FormatOptions = new Dictionary<string, int>(), FormatFolders = new Dictionary<string, string>()
                 };
             }
@@ -153,6 +161,7 @@ namespace AutoExport
                     FlatGrouping = OneOf(FlatGrouping, defaults.FlatGrouping, "none", "thickness", "material"),
                     Conflict = OneOf(Conflict, defaults.Conflict, "replace", "skip", "number"),
                     StepAP = StepAP == 203 || StepAP == 214 || StepAP == 242 ? StepAP : defaults.StepAP,
+                    FastStep = FastStep, UseExportCache = UseExportCache, DirectDxf = DirectDxf,
                     DxfVersion = DxfVersions.Any(version => version.Key == DxfVersion) ? DxfVersion : defaults.DxfVersion,
                     FlatOptions = (FlatOptions & FlatOptionMask) | FlatGeometry,
                     UncheckToolbox = UncheckToolbox, UncheckExcluded = UncheckExcluded,
@@ -173,7 +182,9 @@ namespace AutoExport
                     BendDownLayer = Text(BendDownLayer, defaults.BendDownLayer),
                     BendDownColor = BendDownColor >= 1 && BendDownColor <= 256 ? BendDownColor : defaults.BendDownColor,
                     BendDownLinetype = OneOf(BendDownLinetype, defaults.BendDownLinetype, "CONTINUOUS", "DASHED", "CENTER", "PHANTOM", "HIDDEN"),
-                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks, SkipUnchanged = SkipUnchanged, PlateFlats = PlateFlats,
+                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks,
+                    BackgroundWorkers = BackgroundWorkers >= 1 && BackgroundWorkers <= 4 ? BackgroundWorkers : defaults.BackgroundWorkers,
+                    SkipUnchanged = SkipUnchanged, PlateFlats = PlateFlats,
                     CheckDxf = CheckDxf, CombinePdf = CombinePdf, NotifyWhenDone = NotifyWhenDone,
                     LibraryFolders = (LibraryFolders ?? new List<string>())
                         .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)

@@ -313,6 +313,38 @@ static partial class AddInTests
                 new[] { makeDirectRow(partKey, partPath, "part", false) }, false), "part document uses direct mode");
             True(!canHybrid(asmPath, new[] { makeOutput(asmKey, "model", "step") },
                 new[] { makeDirectRow(asmKey, asmPath, "assembly", false) }, true), "replan rejects hybrid bind");
+
+            // SplitIntoShards: balances heavy assemblies + parts across 2 workers while keeping same-file outputs together.
+            var shardOutputs = new List<object> { makeOutput(asmKey, "model", "step") };
+            var shardRows = new List<object> { makeDirectRow(asmKey, asmPath, "assembly", false) };
+            for (int p = 1; p <= 8; p++)
+            {
+                string pp = Path.Combine(tempDir, "Part" + p + ".SLDPRT");
+                File.WriteAllText(pp, "part");
+                string pk = pp.ToLowerInvariant() + "|Default";
+                shardRows.Add(makeDirectRow(pk, pp, "part", false));
+                shardOutputs.Add(makeOutput(pk, "model", "step"));
+                if (p <= 2) shardOutputs.Add(makeOutput(pk, "flat", "dxf"));
+            }
+            var shardJob = Activator.CreateInstance(jobType, true);
+            Set(shardJob, "Document", asmPath);
+            Set(shardJob, "Replan", false);
+            var outArr2 = Array.CreateInstance(outputType, shardOutputs.Count);
+            for (int i = 0; i < shardOutputs.Count; i++) outArr2.SetValue(shardOutputs[i], i);
+            Set(shardJob, "Outputs", outArr2);
+            var rl2 = Activator.CreateInstance(rowsListType);
+            foreach (var r in shardRows) rowsListType.GetMethod("Add").Invoke(rl2, new[] { r });
+            Set(shardJob, "DirectRows", rl2);
+            var allIdx = Enumerable.Range(0, shardOutputs.Count).ToList();
+            True(Call("SplitIntoShards", shardJob, allIdx, 1) == null, "1 worker disables sharding");
+            var split = Call("SplitIntoShards", shardJob, allIdx, 2) as List<List<int>>;
+            True(split != null && split.Count == 2, "2 shards created");
+            True(split[0].Count + split[1].Count == shardOutputs.Count, "all outputs assigned once");
+            True(split[0].Concat(split[1]).Distinct().Count() == shardOutputs.Count, "no duplicate indices");
+            // Part1's model (idx 1) and flat (idx 2) must stay on the same shard.
+            bool p1On0 = split[0].Contains(1) && split[0].Contains(2);
+            bool p1On1 = split[1].Contains(1) && split[1].Contains(2);
+            True(p1On0 || p1On1, "same-file outputs stay on one shard");
         }
         finally
         {

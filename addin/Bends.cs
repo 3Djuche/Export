@@ -113,12 +113,16 @@ namespace AutoExport
                         }
                         else unknown++;
                         bends.Add(bend);
-                        if (alike == null && fromPart)
+                        var start3 = ToModel(sketch, bend.X1, bend.Y1);
+                        var end3 = ToModel(sketch, bend.X2, bend.Y2);
+                        if (start3 != null && end3 != null)
                         {
-                            var start = ToModel(sketch, bend.X1, bend.Y1);
-                            var end = ToModel(sketch, bend.X2, bend.Y2);
-                            inPart.Add(start == null || end == null ? null : new[] { start[0], start[1], start[2], end[0], end[1], end[2] });
+                            bend.HasModelCoords = true;
+                            bend.ModelX1 = start3[0]; bend.ModelY1 = start3[1]; bend.ModelZ1 = start3[2];
+                            bend.ModelX2 = end3[0]; bend.ModelY2 = end3[1]; bend.ModelZ2 = end3[2];
                         }
+                        if (alike == null && fromPart)
+                            inPart.Add(start3 == null || end3 == null ? null : new[] { start3[0], start3[1], start3[2], end3[0], end3[1], end3[2] });
                     }
                 }
                 // The part's bends that differ: each line goes to the bend it lies along (see PlaceLines).

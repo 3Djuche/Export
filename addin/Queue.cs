@@ -692,6 +692,46 @@ namespace AutoExport
         // In the background program (AutoExport.Worker.exe)
         // ---------------------------------------------------------------------------------------------------------
 
+        // Entry point for secondary parallel worker shards spawned by RunParallelJob (AutoExport.Worker.exe --shard).
+        // Does not acquire QueueMutex (the primary worker owns it) and exits its SolidWorks instance as soon as the shard ends.
+        public static int RunShard(string jobFile, string resultFile, string stopFile, string workerTag)
+        {
+            if (!String.IsNullOrEmpty(workerTag)) ExportLog.SetSuffix("-w" + workerTag);
+            try { IOleMessageFilter previous; CoRegisterMessageFilter(new RetryFilter(), out previous); }
+            catch (Exception) { }
+            var addIn = new AddIn();
+            var over = new ManualResetEvent(false);
+            addIn.WatchBackgroundSolidWorks(over);
+            var serializer = Serializer();
+            try
+            {
+                var job = serializer.Deserialize<BackgroundJob>(File.ReadAllText(jobFile));
+                string answer = addIn.RunJob(job, stopFile, message => {
+                    try { Console.Out.WriteLine(serializer.Serialize(message)); Console.Out.Flush(); }
+                    catch (Exception) { }
+                });
+                File.WriteAllText(resultFile, answer ?? "", new UTF8Encoding(false));
+                return 0;
+            }
+            catch (Exception error)
+            {
+                ExportLog.Note("Shard worker stopped: " + error);
+                try
+                {
+                    string fallback = serializer.Serialize(new { type = "exported", ok = false, warning = error.Message, results = new object[0] });
+                    File.WriteAllText(resultFile, fallback, new UTF8Encoding(false));
+                }
+                catch (Exception) { }
+                return 1;
+            }
+            finally
+            {
+                addIn.CloseBackgroundSolidWorks();
+                over.Set();
+                ExportLog.FlushAndClose();
+            }
+        }
+
         // The background program's work (AutoExport.Worker.exe --now / --due, --all for Run now, or --warm to pre-start SolidWorks):
         // runs the waiting jobs, oldest first: the ones due (to run now, or their time has come), or with `everything` all of them.
         // Waits its turn if another is running. Keeps its SolidWorks for KeepWarm after the last job, taking any job

@@ -36,6 +36,9 @@ namespace AutoExport
     internal sealed class BendLine
     {
         public double X1, Y1, X2, Y2;
+        // 3D model-space endpoints (meters), populated via ToModel when available so DirectDxf projects them cleanly.
+        public bool HasModelCoords;
+        public double ModelX1, ModelY1, ModelZ1, ModelX2, ModelY2, ModelZ2;
         public int Direction;
         public double Angle = Double.NaN;
         public double Radius = Double.NaN;

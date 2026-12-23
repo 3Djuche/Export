@@ -76,6 +76,8 @@ namespace AutoExport
             public bool Virtual { get; set; }
             // Non-plate sheet-metal flat item names from the foreground scan so WriteFlat skips redundant PlateFor lookups.
             public List<string> SheetFlats { get; set; }
+            // Plate flat item names from the foreground scan so Prepare skips ForceRebuild3 on plate-only parts.
+            public List<string> PlateFlats { get; set; }
         }
 
         private sealed class DirectDrawing
@@ -181,6 +183,9 @@ namespace AutoExport
                     if (d.SheetFlats != null)
                         foreach (var item in d.SheetFlats)
                             row.Flats.Add(new Flat { Item = item ?? "", Plate = false });
+                    if (d.PlateFlats != null)
+                        foreach (var item in d.PlateFlats)
+                            row.Flats.Add(new Flat { Item = item ?? "", Plate = true });
                     current.Rows[d.Key] = row;
                 }
             if (job.DirectDrawings != null)
@@ -325,6 +330,284 @@ namespace AutoExport
             ExportLog.Note("  hybrid mode: bound " + bound + " of " + current.Rows.Count + " loaded models (skipped assembly scan)");
         }
 
+        // Splits pending output indices across `workerCount` balanced shards using Longest Processing Time First (LPT)
+        // bin-packing, keeping all outputs of the same document file on the same shard. Returns null when parallel
+        // sharding isn't applicable (single worker, replan, asmflats, too few files, or unknown rows).
+        private static List<List<int>> SplitIntoShards(BackgroundJob job, IList<int> pendingIndices, int workerCount)
+        {
+            if (workerCount <= 1 || job == null || job.Replan || job.Outputs == null || pendingIndices == null || pendingIndices.Count < 8)
+                return null;
+            if (job.DirectRows == null || job.DirectRows.Count == 0) return null;
+            var rows = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in job.DirectRows)
+                if (r != null && !String.IsNullOrEmpty(r.Key)) rows[r.Key] = r;
+            var drawings = new Dictionary<string, DirectDrawing>(StringComparer.OrdinalIgnoreCase);
+            if (job.DirectDrawings != null)
+                foreach (var d in job.DirectDrawings)
+                    if (d != null && !String.IsNullOrEmpty(d.Key)) drawings[d.Key] = d;
+
+            var byFile = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+            var weights = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            foreach (int idx in pendingIndices)
+            {
+                if (idx < 0 || idx >= job.Outputs.Length) return null;
+                var output = job.Outputs[idx];
+                if (output == null || String.IsNullOrEmpty(output.Row)) return null;
+                if (output.Kind == "asmflats") return null;
+
+                string fileKey;
+                double w;
+                if (output.Kind == "drawing")
+                {
+                    DirectDrawing drw;
+                    if (!drawings.TryGetValue(output.Row, out drw) || String.IsNullOrEmpty(drw.Path)) return null;
+                    fileKey = "drw:" + drw.Path.ToLowerInvariant();
+                    w = 4.0;
+                }
+                else
+                {
+                    DirectRow row;
+                    if (!rows.TryGetValue(output.Row, out row)) return null;
+                    fileKey = !row.Virtual && !String.IsNullOrEmpty(row.Path) ? "path:" + row.Path.ToLowerInvariant() : "row:" + output.Row;
+                    bool isTopAsm = row.Kind == "assembly" && !String.IsNullOrEmpty(job.Document) &&
+                        String.Equals(row.Path, job.Document, StringComparison.OrdinalIgnoreCase);
+                    // Factor in on-disk file size (MB) so heavy vendor geometry like gear racks split across shards.
+                    double sizeBonus = 0;
+                    if (output.Kind == "model" && !row.Virtual && !String.IsNullOrEmpty(row.Path))
+                        try { if (File.Exists(row.Path)) sizeBonus = Math.Min(30.0, new FileInfo(row.Path).Length / (1024.0 * 1024.0) * 3.0); }
+                        catch (Exception) { }
+                    if (isTopAsm) w = 60.0 + sizeBonus;
+                    else if (row.Kind == "assembly") w = 15.0 + sizeBonus;
+                    else if (output.Kind == "flat" || output.Kind == "flats") w = 3.0;
+                    else if (output.Kind == "body") w = 1.5;
+                    else w = 1.0 + sizeBonus;
+                }
+                List<int> list;
+                if (!byFile.TryGetValue(fileKey, out list))
+                {
+                    list = new List<int>();
+                    byFile[fileKey] = list;
+                    weights[fileKey] = 0;
+                    order.Add(fileKey);
+                }
+                list.Add(idx);
+                weights[fileKey] += w;
+            }
+            if (order.Count < 2) return null;
+
+            int actual = Math.Min(workerCount, order.Count);
+            var shards = new List<List<int>>(actual);
+            var shardWeight = new double[actual];
+            for (int i = 0; i < actual; i++) shards.Add(new List<int>());
+
+            // LPT: assign heaviest file groups first to whichever shard has the lightest load so far.
+            var sorted = order.Select((key, pos) => new { key, pos, weight = weights[key] })
+                .OrderByDescending(g => g.weight)
+                .ThenBy(g => g.pos)
+                .ToList();
+            foreach (var g in sorted)
+            {
+                int best = 0;
+                for (int i = 1; i < actual; i++)
+                    if (shardWeight[i] < shardWeight[best]) best = i;
+                shards[best].AddRange(byFile[g.key]);
+                shardWeight[best] += g.weight;
+            }
+            foreach (var shard in shards) shard.Sort();
+            return shards.Where(s => s.Count > 0).ToList();
+        }
+
+        // Runs `shards` concurrently: shard 0 runs in this worker (reusing its warm SolidWorks), while shards 1..N-1
+        // run in isolated child AutoExport.Worker.exe --shard processes with their own SolidWorks instances.
+        private string RunParallelJob(BackgroundJob job, ExportSettings settings, Output[] outputs,
+            Dictionary<string, object>[] results, List<List<int>> shards, string stopFile, Action<object> say, Stopwatch clock)
+        {
+            var serializer = Serializer();
+            string shardDir = Path.Combine(Path.GetTempPath(), "AutoExport-shards-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(shardDir);
+            int preSkipped = results.Count(r => r != null);
+            var shardDone = new int[shards.Count];
+            var progressLock = new object();
+            Action<int, int, string> reportShardProgress = (shardIndex, doneCount, text) => {
+                lock (progressLock)
+                {
+                    if (doneCount >= 0) shardDone[shardIndex] = Math.Min(shards[shardIndex].Count, doneCount);
+                    int totalDone = preSkipped + shardDone.Sum();
+                    string label = String.IsNullOrEmpty(text)
+                        ? "Exporting in parallel (" + shards.Count + " workers): " + totalDone + " of " + outputs.Length
+                        : "[" + shards.Count + " workers] " + text;
+                    say(new { type = "progress", push = true, done = totalDone, total = outputs.Length, text = label });
+                }
+            };
+
+            var shardSettings = settings.Clean();
+            shardSettings.BackgroundWorkers = 1;
+            shardSettings.ExportReport = false;
+            shardSettings.ExportZip = false;
+            shardSettings.CombinePdf = false;
+            shardSettings.OpenFolder = false;
+            shardSettings.NotifyWhenDone = false;
+
+            Func<int, BackgroundJob> makeShardJob = s => new BackgroundJob {
+                SolidWorks = job.SolidWorks, Document = job.Document, Configuration = job.Configuration,
+                Settings = shardSettings,
+                Outputs = shards[s].Select(idx => outputs[idx]).ToArray(),
+                Build = job.Build, Report = null, Title = job.Title, Queued = job.Queued,
+                RunAt = "now", Repeat = null, Replan = false, IncludeDrawings = job.IncludeDrawings,
+                DirectRows = job.DirectRows, DirectDrawings = job.DirectDrawings,
+                DirectSources = job.DirectSources, DirectFixedBodies = job.DirectFixedBodies
+            };
+
+            ExportLog.Note("  parallel mode: splitting " + shards.Sum(s => s.Count) + " files across " + shards.Count +
+                " SolidWorks workers (" + String.Join(" + ", shards.Select(s => s.Count.ToString(CultureInfo.InvariantCulture))) + ")");
+            reportShardProgress(0, 0, "Starting " + shards.Count + " background SolidWorks workers...");
+
+            var childProcs = new Process[shards.Count];
+            var childResultFiles = new string[shards.Count];
+            var childStopFiles = new string[shards.Count];
+            var childReaders = new Thread[shards.Count];
+            var stopWatcherOver = new ManualResetEvent(false);
+
+            try
+            {
+                string workerExe = WorkerPath();
+                for (int s = 1; s < shards.Count; s++)
+                {
+                    int shardIdx = s;
+                    string jobPath = Path.Combine(shardDir, "shard-" + s + ".job.json");
+                    string resPath = Path.Combine(shardDir, "shard-" + s + ".result.json");
+                    string stpPath = Path.Combine(shardDir, "shard-" + s + ".stop");
+                    childResultFiles[s] = resPath;
+                    childStopFiles[s] = stpPath;
+                    File.WriteAllText(jobPath, serializer.Serialize(makeShardJob(s)), new UTF8Encoding(false));
+                    var psi = new ProcessStartInfo(workerExe,
+                        "--shard \"" + jobPath + "\" \"" + resPath + "\" \"" + stpPath + "\" " + (s + 1)) {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                        WorkingDirectory = Path.GetDirectoryName(workerExe)
+                    };
+                    var proc = Process.Start(psi);
+                    childProcs[s] = proc;
+                    var reader = new Thread(() => {
+                        try
+                        {
+                            string line;
+                            while ((line = proc.StandardOutput.ReadLine()) != null)
+                            {
+                                if (String.IsNullOrWhiteSpace(line)) continue;
+                                try
+                                {
+                                    var msg = serializer.Deserialize<Dictionary<string, object>>(line);
+                                    if (msg == null) continue;
+                                    object val;
+                                    int d = msg.TryGetValue("done", out val) && val is int ? (int)val : -1;
+                                    string t = msg.TryGetValue("text", out val) ? val as string : null;
+                                    if (String.IsNullOrEmpty(t) && msg.TryGetValue("file", out val) && val is string)
+                                        t = "Exported " + Path.GetFileName((string)val);
+                                    reportShardProgress(shardIdx, d, t);
+                                }
+                                catch (Exception) { }
+                            }
+                        }
+                        catch (Exception) { }
+                    }) { IsBackground = true, Name = "Auto Export shard reader " + (s + 1) };
+                    reader.Start();
+                    childReaders[s] = reader;
+                }
+
+                // Forward Stop requests from the primary stopFile to every child shard immediately.
+                if (!String.IsNullOrEmpty(stopFile))
+                {
+                    new Thread(() => {
+                        while (!stopWatcherOver.WaitOne(250))
+                        {
+                            if (!File.Exists(stopFile)) continue;
+                            for (int s = 1; s < shards.Count; s++)
+                                if (!String.IsNullOrEmpty(childStopFiles[s]))
+                                    try { File.WriteAllText(childStopFiles[s], "stop"); } catch (Exception) { }
+                            break;
+                        }
+                    }) { IsBackground = true, Name = "Auto Export stop forwarder" }.Start();
+                }
+
+                // Run shard 0 on this (already warm) worker while shards 1..N-1 run in parallel.
+                string shard0Json = RunJob(makeShardJob(0), stopFile, msg => {
+                    try
+                    {
+                        var dict = serializer.Deserialize<Dictionary<string, object>>(serializer.Serialize(msg));
+                        if (dict == null) return;
+                        object val;
+                        int d = dict.TryGetValue("done", out val) && val is int ? (int)val : -1;
+                        string t = dict.TryGetValue("text", out val) ? val as string : null;
+                        if (String.IsNullOrEmpty(t) && dict.TryGetValue("file", out val) && val is string)
+                            t = "Exported " + Path.GetFileName((string)val);
+                        reportShardProgress(0, d, t);
+                    }
+                    catch (Exception) { }
+                });
+
+                // Wait for all child shards to complete.
+                for (int s = 1; s < shards.Count; s++)
+                {
+                    if (childProcs[s] != null) try { childProcs[s].WaitForExit(); } catch (Exception) { }
+                    if (childReaders[s] != null) try { childReaders[s].Join(2000); } catch (Exception) { }
+                }
+                stopWatcherOver.Set();
+
+                // Merge every shard's results back into the original output order.
+                var warnings = new List<string>();
+                Action<int, string> mergeShard = (shardIdx, jsonText) => {
+                    if (String.IsNullOrWhiteSpace(jsonText)) return;
+                    try
+                    {
+                        var parsed = serializer.Deserialize<Dictionary<string, object>>(jsonText);
+                        if (parsed == null) return;
+                        object warnVal;
+                        if (parsed.TryGetValue("warning", out warnVal) && warnVal is string && !String.IsNullOrEmpty((string)warnVal))
+                            warnings.Add((string)warnVal);
+                        object resVal;
+                        var arr = parsed.TryGetValue("results", out resVal) ? resVal as System.Collections.ArrayList : null;
+                        if (arr == null) return;
+                        var map = shards[shardIdx];
+                        for (int k = 0; k < map.Count && k < arr.Count; k++)
+                        {
+                            var one = arr[k] as Dictionary<string, object>;
+                            if (one != null) results[map[k]] = one;
+                        }
+                    }
+                    catch (Exception error) { warnings.Add("Worker " + (shardIdx + 1) + " result couldn't be read: " + error.Message); }
+                };
+
+                mergeShard(0, shard0Json);
+                for (int s = 1; s < shards.Count; s++)
+                {
+                    string text = File.Exists(childResultFiles[s]) ? File.ReadAllText(childResultFiles[s]) : null;
+                    mergeShard(s, text);
+                }
+                bool stoppedByUser = !String.IsNullOrEmpty(stopFile) && File.Exists(stopFile);
+                for (int i = 0; i < outputs.Length; i++)
+                    if (results[i] == null)
+                        results[i] = Result(stoppedByUser ? "canceled" : "failed", outputs[i].File ?? "",
+                            stoppedByUser ? "Stopped before this file." : "A background worker ended before exporting this file.");
+
+                var summarySession = new Session { DocumentTitle = job.Title ?? Path.GetFileName(job.Document ?? "") };
+                foreach (var w in warnings) summarySession.Warnings.Add(w);
+                var answer = Summarize(summarySession, results, settings, job.Report, clock.Elapsed.TotalSeconds);
+                string finalJson = serializer.Serialize(answer);
+                if (summarySession.Warnings.Count > 0 && finalJson.EndsWith("}"))
+                    finalJson = finalJson.Substring(0, finalJson.Length - 1) + ",\"warning\":" + serializer.Serialize(String.Join(" ", summarySession.Warnings)) + "}";
+                return finalJson;
+            }
+            finally
+            {
+                stopWatcherOver.Set();
+                for (int s = 1; s < shards.Count; s++)
+                    if (childProcs[s] != null) try { childProcs[s].Dispose(); } catch (Exception) { }
+                try { if (Directory.Exists(shardDir)) Directory.Delete(shardDir, true); } catch (Exception) { }
+                ExportLog.FlushAndClose();
+            }
+        }
+
         // ---------------------------------------------------------------------------------------------------------
         // In the add-in
         // ---------------------------------------------------------------------------------------------------------
@@ -384,7 +667,8 @@ namespace AutoExport
             Func<Row, DirectRow> toDirectRow = r => new DirectRow {
                 Key = r.Key, Path = r.Path, Title = r.Title, Name = r.Name,
                 Kind = r.Kind, Configuration = r.Configuration, Quantity = r.Quantity, Virtual = r.Virtual,
-                SheetFlats = r.Flats == null ? null : r.Flats.Where(f => !f.Plate && !String.IsNullOrEmpty(f.Item)).Select(f => f.Item).Distinct().ToList()
+                SheetFlats = r.Flats == null ? null : r.Flats.Where(f => !f.Plate && !String.IsNullOrEmpty(f.Item)).Select(f => f.Item).Distinct().ToList(),
+                PlateFlats = r.Flats == null ? null : r.Flats.Where(f => f.Plate && !String.IsNullOrEmpty(f.Item)).Select(f => f.Item).Distinct().ToList()
             };
             var directRows = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
             var directDrawings = new Dictionary<string, DirectDrawing>(StringComparer.OrdinalIgnoreCase);
@@ -515,8 +799,8 @@ namespace AutoExport
             // Each output is identified by its index; the ones still to do, in the window's order.
             var pending = Enumerable.Range(0, outputs.Length).ToList();
 
-            // Pre-filter unchanged outputs before starting SolidWorks or opening any document.
-            if (!job.Replan && settings.SkipUnchanged && job.DirectSources != null && job.DirectSources.Count > 0 && outputs.Length > 0)
+            // Pre-filter unchanged and cross-folder cached outputs before starting SolidWorks or opening any document.
+            if (!job.Replan && (settings.SkipUnchanged || settings.UseExportCache) && job.DirectSources != null && job.DirectSources.Count > 0 && outputs.Length > 0)
             {
                 string contentSettings = ContentSettings(settings, job.Build);
                 var rowMap = new Dictionary<string, DirectRow>(StringComparer.OrdinalIgnoreCase);
@@ -524,7 +808,7 @@ namespace AutoExport
                     foreach (var d in job.DirectRows)
                         if (d != null && !String.IsNullOrEmpty(d.Key)) rowMap[d.Key] = d;
                 var stampByRow = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                int preSkipped = 0;
+                int preSkipped = 0, preCached = 0;
                 foreach (int index in pending.ToList())
                 {
                     var output = outputs[index];
@@ -545,8 +829,9 @@ namespace AutoExport
                         rowMap.TryGetValue(output.Row, out dr);
                         string config = output.Kind == "drawing" ? "" : (dr == null ? "" : dr.Configuration ?? "");
                         int qty = output.Kind == "flats" && dr != null ? dr.Quantity : 0;
-                        string full = Path.GetFullPath(output.File);
-                        if (File.Exists(full) && current.SharedRecord.Get(full) == Stamp(sources, contentSettings, output.Kind, output.Format, output.Item, config, qty))
+                        string full = Path.GetFullPath(ShortenOutputPath(output.File));
+                        string stamp = Stamp(sources, contentSettings, output.Kind, output.Format, output.Item, config, qty);
+                        if (settings.SkipUnchanged && File.Exists(full) && current.SharedRecord.Get(full) == stamp)
                         {
                             var res = Result("skipped", full, "Unchanged since its last export.");
                             res["unchanged"] = true;
@@ -556,16 +841,44 @@ namespace AutoExport
                             pending.Remove(index);
                             preSkipped++;
                         }
+                        else if (settings.UseExportCache && output.Kind != "asmflats")
+                        {
+                            bool skipConflict;
+                            string resolved = ResolveConflict(full, settings.Conflict, out skipConflict);
+                            if (!skipConflict && ExportCache.TryCopy(ExportCache.Key(output.Row, stamp), resolved))
+                            {
+                                var res = Result("ok", resolved, "");
+                                res["seconds"] = 0.0;
+                                if (output.Kind == "drawing") res["drawing"] = true;
+                                if (output.Kind != "drawing" && settings.CheckDxf) CheckForLaser(res, output, resolved, settings);
+                                current.SharedRecord.Set(resolved, stamp);
+                                results[index] = res;
+                                pending.Remove(index);
+                                preCached++;
+                            }
+                        }
                     }
                     catch (Exception) { }
                 }
-                if (preSkipped > 0) ExportLog.Note("  pre-filter: " + preSkipped + " of " + outputs.Length + " unchanged (skipped before launching SolidWorks)");
+                if (preSkipped > 0 || preCached > 0)
+                    ExportLog.Note("  pre-filter: " + preSkipped + " unchanged, " + preCached + " served from export cache (of " + outputs.Length + ", before SolidWorks)");
+                if (preCached > 0) try { current.SharedRecord.Save(); } catch (Exception) { }
                 if (pending.Count == 0)
                 {
                     over.Set();
                     ExportLog.FlushAndClose();
                     var skippedAnswer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds);
                     return Serializer().Serialize(skippedAnswer);
+                }
+            }
+            // Parallel multi-worker dispatch for large jobs when BackgroundWorkers > 1.
+            if (settings.BackgroundWorkers > 1)
+            {
+                var shards = SplitIntoShards(job, pending, settings.BackgroundWorkers);
+                if (shards != null && shards.Count >= 2)
+                {
+                    over.Set();
+                    return RunParallelJob(job, settings, outputs, results, shards, stopFile, say, clock);
                 }
             }
             // The SolidWorks kept from the last job, if it's still well.
@@ -606,7 +919,14 @@ namespace AutoExport
                     }
                     catch (Exception) { stale = true; }
                 }
-                try { if (stale) app.CloseAllDocuments(true); }
+                try
+                {
+                    if (stale)
+                    {
+                        if (!String.IsNullOrEmpty(backgroundPipeName)) SendSimplePipeCommand(backgroundPipeName, "close_docs");
+                        else app.CloseAllDocuments(true);
+                    }
+                }
                 catch (Exception) { }
             }
             backgroundSolidWorks = solidWorks;
@@ -628,8 +948,104 @@ namespace AutoExport
                         backgroundParts = 0;
                         scanned = false;
                         // A moment to settle: a fresh SolidWorks once refused its first call ("the interface is unknown").
-                        Thread.Sleep(1000);
+                        Thread.Sleep(500);
                     }
+
+                    // Fast in-process path: send the full remaining pending list over the Named Pipe into the background
+                    // SLDWORKS.exe add-in so OpenAndBind + ExportFiles run with zero cross-process COM marshaling.
+                    if (!String.IsNullOrEmpty(backgroundPipeName))
+                    {
+                        string openMode = "reuse";
+                        if (!scanned)
+                        {
+                            bool useHybrid = CanUseHybridBind(job, pending);
+                            bool useDirect = !useHybrid && CanUseDirectMode(job, pending);
+                            openMode = useHybrid ? "hybrid" : useDirect ? "direct" : "scan";
+                        }
+                        var pipeChunk = new List<int>(pending);
+                        var pipeReq = new PipeExportRequest {
+                            Cmd = "run_export", Job = job, Indices = pipeChunk.ToArray(),
+                            ProgressOffset = results.Count(result => result != null),
+                            ProgressTotal = current.ProgressTotal > 0 ? current.ProgressTotal : outputs.Length,
+                            OpenMode = openMode, StopFile = stopFile, PartsSoFar = backgroundParts
+                        };
+                        doing = null;
+                        ExportLog.FlushAndClose();
+                        PipeExportReply pipeReply = null;
+                        try
+                        {
+                            pipeReply = SendInProcessExport(backgroundPipeName, pipeReq, say, status);
+                        }
+                        catch (Exception error)
+                        {
+                            ExportLog.Note("In-process pipe error: " + error.Message);
+                            pipeReply = new PipeExportReply { Ok = false, Faulted = true, Error = error.Message };
+                        }
+
+                        if (pipeReply != null && pipeReply.ReplannedOutputs != null && !replanned)
+                        {
+                            replanned = true;
+                            outputs = pipeReply.ReplannedOutputs;
+                            job.Outputs = outputs;
+                            job.Report = pipeReply.ReplannedReport;
+                            results = new Dictionary<string, object>[outputs.Length];
+                            crashes = new int[outputs.Length];
+                            pending = Enumerable.Range(0, outputs.Length).ToList();
+                            pipeChunk = new List<int>(pending);
+                            current.ProgressTotal = outputs.Length;
+                        }
+                        if (pipeReply != null && pipeReply.Ok)
+                        {
+                            scanned = true;
+                            if (!String.IsNullOrEmpty(pipeReply.OpenedDoc)) backgroundDocument = pipeReply.OpenedDoc;
+                            backgroundScannedAt = DateTime.UtcNow;
+                        }
+                        if (pipeReply != null && pipeReply.Warnings != null)
+                            foreach (var w in pipeReply.Warnings)
+                                if (!String.IsNullOrEmpty(w) && !current.Warnings.Contains(w)) current.Warnings.Add(w);
+
+                        backgroundParts += pipeReply == null ? 0 : pipeReply.RowsProcessed;
+                        bool pExited = solidWorks.HasExited;
+                        bool pCrashed = pExited || pipeReply == null || !pipeReply.Ok || pipeReply.Faulted || pipeReply.Emptied;
+                        var pResults = (pipeReply == null ? null : pipeReply.Results) ?? new Dictionary<string, object>[pipeChunk.Count];
+                        bool pFirst = true;
+                        for (int k = 0; k < pipeChunk.Count; k++)
+                        {
+                            int index = pipeChunk[k];
+                            var result = k < pResults.Length ? pResults[k] : null;
+                            string state = result == null ? null : (string)result["status"];
+                            if (state == "ok" || state == "skipped" || state == "canceled" || (state == "failed" && !pCrashed))
+                            {
+                                results[index] = result;
+                                pending.Remove(index);
+                                continue;
+                            }
+                            if (!pCrashed) continue;
+                            if (pFirst && ++crashes[index] >= 2)
+                            {
+                                results[index] = Result("failed", outputs[index].File, "SolidWorks failed twice while writing this file, so it was left.");
+                                pending.Remove(index);
+                            }
+                            pFirst = false;
+                        }
+                        if (pCrashed)
+                        {
+                            status(pipeReply != null && pipeReply.Emptied ? "SolidWorks closed the assembly partway; starting it again to carry on from the next file..." :
+                                pipeReply != null && pipeReply.Faulted ? "SolidWorks failed inside; starting it again to carry on from the next file..." :
+                                "SolidWorks closed partway; starting it again to carry on from the next file...");
+                            CloseSolidWorks(solidWorks, !pExited);
+                            solidWorks = backgroundSolidWorks = null;
+                        }
+                        else if (pending.Count > 0 && !stopAsked && ((pipeReply != null && pipeReply.NeedRestart) || NeedsRestart(solidWorks, backgroundParts)))
+                        {
+                            long mb = PrivateMemoryBytes(solidWorks) / (1024 * 1024);
+                            status("Starting a fresh SolidWorks for the next parts (" + backgroundParts + " parts, " + mb + " MB)...");
+                            CloseSolidWorks(solidWorks, true);
+                            solidWorks = backgroundSolidWorks = null;
+                        }
+                        continue;
+                    }
+
                     if (!scanned)
                     {
                         bool useHybrid = CanUseHybridBind(job, pending);
@@ -692,20 +1108,9 @@ namespace AutoExport
                         if (stopAsked) break;
                     }
 
-                    // The next few parts' files (each part's files together, as the add-in exports them).
-                    var rowsInChunk = new List<string>();
-                    var chunk = new List<int>();
-                    int room = Math.Max(1, Math.Min(CheckMemoryEveryParts, MaxPartsPerSolidWorks - backgroundParts));
-                    foreach (int index in pending)
-                    {
-                        string row = outputs[index].Row ?? "";
-                        if (!rowsInChunk.Contains(row))
-                        {
-                            if (rowsInChunk.Count >= room) continue;
-                            rowsInChunk.Add(row);
-                        }
-                        chunk.Add(index);
-                    }
+                    // Run remaining pending files in one continuous ExportFiles pass (stopping early between file groups
+                    // only if NeedsRestart triggers), eliminating 12-part teardown/re-init overhead.
+                    var chunk = new List<int>(pending);
                     // Files of rows the background scan didn't find are skipped with why.
                     foreach (int index in chunk.ToList())
                     {
@@ -727,10 +1132,15 @@ namespace AutoExport
                     partSettings.CombinePdf = false;   // once, over every file, at the end
                     partSettings.OpenFolder = false;
                     current.SolidWorksFaulted = false;
+                    var swProc = solidWorks;
+                    int partsBefore = backgroundParts;
+                    current.ShouldStopAfterParts = processed =>
+                        processed % CheckMemoryEveryParts == 0 && NeedsRestart(swProc, partsBefore + processed);
                     if (stopAsked) break;
                     try { Export(current, chunk.Select(index => outputs[index]).ToArray(), partSettings, job.Build, null); }
                     catch (Exception error) { ExportLog.Note("The export stopped: " + error.Message); }
-                    backgroundParts += rowsInChunk.Count;
+                    current.ShouldStopAfterParts = null;
+                    backgroundParts += current.LastRowsProcessed;
 
                     // Gone, not answering, or still running with the assembly no longer open in it (it was found
                     // emptied once, partway through a run): any of these starts a fresh SolidWorks.
@@ -832,13 +1242,12 @@ namespace AutoExport
                 }
             }) { IsBackground = true, Name = "Auto Export watchdog" }.Start();
 
-            // SolidWorks hidden (Visible false) still shows its window on the user's screen as a part opens, which looks
-            // like the user's own SolidWorks opening and closing parts; and closing it, thinking it a stray copy, emptied
-            // the background session. Any window of its that shows is hidden again within a quarter second. Hiding it
-            // the instant it showed (a WinEvent hook, 2026-12-04) made every flat-pattern export fail, so it isn't.
+            // SolidWorks hidden (Visible false) still shows its window on the user's screen as it starts or opens parts.
+            // Any window of its that shows is cloaked off-screen and fully transparent (alpha = 0, WS_EX_TOOLWINDOW)
+            // within 50 ms during startup and 250 ms while running.
             new Thread(() => {
                 var noted = new HashSet<IntPtr>();
-                while (!over.WaitOne(250))
+                while (!over.WaitOne(startingSolidWorks ? 50 : 250))
                 {
                     var running = backgroundSolidWorks;
                     if (running == null) continue;
@@ -847,6 +1256,8 @@ namespace AutoExport
                 }
             }) { IsBackground = true, Name = "Auto Export window hider" }.Start();
         }
+
+        private volatile bool startingSolidWorks;
 
         // How many times the background SolidWorks showed a window that was hidden again (noted per export).
         private static int windowsHidden;
@@ -902,10 +1313,19 @@ namespace AutoExport
             executable = SolidWorksProgram(executable);
             if (String.IsNullOrEmpty(executable) || !File.Exists(executable))
                 throw new InvalidOperationException("SolidWorks wasn't found at " + executable + ".");
-            var process = Process.Start(new ProcessStartInfo(executable, "/r") {
+            backgroundPipeName = null;
+            string pipeName = "autoexport-bg-" + Guid.NewGuid().ToString("N");
+            var psi = new ProcessStartInfo(executable, "/r") {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
-            });
+            };
+            psi.EnvironmentVariables[InProcessPipeEnv] = pipeName;
+            string suffix = ExportLog.GetSuffix();
+            if (!String.IsNullOrEmpty(suffix)) psi.EnvironmentVariables[InProcessLogSuffixEnv] = suffix;
+            var process = Process.Start(psi);
             AttachToKillOnCloseJob(process);
+            // Publish process immediately so the window hider cloaks splash/main windows the instant they appear.
+            backgroundSolidWorks = process;
+            startingSolidWorks = true;
             var started = Stopwatch.StartNew();
             ISldWorks solidWorks = null;
             try
@@ -914,9 +1334,13 @@ namespace AutoExport
                 {
                     if (process.HasExited) throw new InvalidOperationException("SolidWorks closed while starting (exit code " + process.ExitCode + ").");
                     if (started.Elapsed > TimeSpan.FromMinutes(5)) { throw new InvalidOperationException("SolidWorks didn't start within 5 minutes."); }
-                    Thread.Sleep(250);
+                    Thread.Sleep(100);
                     solidWorks = FromRunningObjects(process.Id);
                 }
+                // Hide as early as COM accepts calls, before add-ins finish loading.
+                try { solidWorks.Visible = false; } catch (COMException) { }
+                try { solidWorks.UserControl = false; } catch (COMException) { }
+                try { var frame = solidWorks.Frame(); if (frame != null) LateSet(frame, "KeepInvisible", true); } catch (Exception) { }
                 // SolidWorks says when it has finished starting (add-ins loaded); older versions don't, so it's given a moment.
                 while (started.Elapsed < TimeSpan.FromMinutes(5))
                 {
@@ -927,11 +1351,17 @@ namespace AutoExport
             }
             catch
             {
+                backgroundSolidWorks = null;
                 try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
                 throw;
             }
+            finally
+            {
+                startingSolidWorks = false;
+            }
             try { solidWorks.Visible = false; } catch (COMException) { }
             try { solidWorks.UserControl = false; } catch (COMException) { }
+            try { var frame = solidWorks.Frame(); if (frame != null) LateSet(frame, "KeepInvisible", true); } catch (Exception) { }
             // Documents keep their windows (the window hider hides them): with DocumentVisible off for parts, or even
             // just for drawings, every flat-pattern export failed (2026-12-04), as SolidWorks exports a flat pattern
             // through a drawing of its own.
@@ -940,15 +1370,35 @@ namespace AutoExport
             try { MathUtility = LateCall(solidWorks, "GetMathUtility"); } catch (Exception) { MathUtility = null; }
             PartBendsCache.Clear();
             FixedBodyNames.Clear();
-            ExportLog.Note("  SolidWorks started (process " + process.Id + ") in " + Duration(started.Elapsed.TotalSeconds));
+            // Probe for our in-process add-in pipe inside this background SolidWorks (falls back cleanly to out-of-process COM if unavailable).
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                if (PingInProcessPipe(pipeName, 250)) { backgroundPipeName = pipeName; break; }
+                Thread.Sleep(150);
+            }
+            if (!String.IsNullOrEmpty(backgroundPipeName))
+            {
+                ExportLog.Note("  SolidWorks started (process " + process.Id + ") in " + Duration(started.Elapsed.TotalSeconds) + " [in-process worker connected]");
+                SendSimplePipeCommand(backgroundPipeName, "unload_addins");
+            }
+            else
+            {
+                ExportLog.Note("  SolidWorks started (process " + process.Id + ") in " + Duration(started.Elapsed.TotalSeconds) + " [out-of-process COM]");
+                UnloadNonEssentialAddIns(solidWorks);
+            }
             return process;
         }
 
         // Closes the background SolidWorks: asked to exit, then ended if it doesn't. A crashed one is only cleared up.
         private void CloseSolidWorks(Process process, bool ask)
         {
+            string pipe = backgroundPipeName;
+            backgroundPipeName = null;
             if (ask)
-                try { app.CloseAllDocuments(true); app.ExitApp(); } catch (Exception) { }
+            {
+                if (!String.IsNullOrEmpty(pipe) && SendSimplePipeCommand(pipe, "exit", 5000)) { }
+                else try { app.CloseAllDocuments(true); app.ExitApp(); } catch (Exception) { }
+            }
             app = null;
             SolidWorksApp = null;
             MathUtility = null;
@@ -1004,7 +1454,7 @@ namespace AutoExport
                     long cloakedStyle = (exStyle | 0x00080000L | 0x00000080L | 0x08000000L) & ~0x00040000L; // +LAYERED, +TOOLWINDOW, +NOACTIVATE, -APPWINDOW
                     if (cloakedStyle != exStyle) SetWindowLongPtr(window, -20, new IntPtr(cloakedStyle));
                     SetLayeredWindowAttributes(window, 0, 0, 0x2); // LWA_ALPHA = 0 (invisible)
-                    SetWindowPos(window, IntPtr.Zero, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010); // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                    SetWindowPos(window, IntPtr.Zero, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020); // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
                 }
                 catch (Exception)
                 {

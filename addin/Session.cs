@@ -90,6 +90,11 @@ namespace AutoExport
             internal Dictionary<string, string> FileStampCache;
             // Precomputed source file lists per row key for Direct Mode (avoids needing the full assembly scan for SkipUnchanged stamps).
             internal Dictionary<string, List<string>> DirectSources;
+            // Optional callback checked between file groups in background mode so ExportFiles can run in one pass
+            // instead of tearing down/re-initializing every 12 parts, stopping cleanly if a restart is needed.
+            internal Func<int, bool> ShouldStopAfterParts;
+            // Number of distinct rows processed in the last ExportFiles call.
+            internal int LastRowsProcessed;
 
             public void Focus()
             {

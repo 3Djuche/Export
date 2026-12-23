@@ -82,6 +82,9 @@ static partial class AddInTests
         Test("DXF: UP and DOWN bend lines go on separate layers with their own color and line type", SplitsBendDirectionLayers);
         Test("3D models: 2D DXF and DWG views are kept in settings, validated, and planned", ViewDxfDwgFormats);
         Test("background worker uses direct mode only for standalone saved parts and drawings", DirectModeDetection);
+        Test("export cache reuses unchanged exports across folders and prunes oldest entries", ExportCacheRoundTripAndPrune);
+        Test("direct DXF writer computes CCW arcs and writes laser-clean DXFs with bend lines and notes", DirectDxfArcsAndWriter);
+        Test("efficiency settings default cleanly, FastStep updates stamps, and plates skip sheet flatten", FastStepAndEfficiencySettings);
 
         Console.WriteLine();
         Console.WriteLine(passes + " passed, " + failures + " failed.");

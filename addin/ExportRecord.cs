@@ -97,7 +97,8 @@ namespace AutoExport
         internal static string ContentSettings(ExportSettings settings, int build)
         {
             var content = new SortedDictionary<string, object>(StringComparer.Ordinal) {
-                { "StepAP", settings.StepAP }, { "DxfVersion", settings.DxfVersion }, { "FlatOptions", settings.FlatOptions },
+                { "StepAP", settings.FastStep ? 203 : settings.StepAP }, { "FastStep", settings.FastStep },
+                { "DxfVersion", settings.DxfVersion }, { "FlatOptions", settings.FlatOptions },
                 { "BendStyling", settings.BendStyling }, { "BendLayer", settings.BendLayer }, { "BendColor", settings.BendColor },
                 { "BendLinetype", settings.BendLinetype }, { "BendLineweight", settings.BendLineweight },
                 { "BendNotes", settings.BendNotes }, { "BendNoteHeight", settings.BendNoteHeight }, { "BendNoteFormat", settings.BendNoteFormat },

@@ -11,11 +11,27 @@ namespace AutoExport
     // export.old.log. It never stops an export: anything that goes wrong writing it is ignored.
     internal static class ExportLog
     {
-        private static readonly string File_ = Path.Combine(
+        private static string File_ = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AutoExport", "export.log");
         private static readonly object LogLock = new object();
         private static DateTime started = DateTime.Now;
         private static StreamWriter writer;
+
+        private static string currentSuffix = "";
+
+        // Secondary parallel workers log to export-w2.log, export-w3.log, etc. so log lines never interleave.
+        internal static void SetSuffix(string suffix)
+        {
+            if (String.IsNullOrEmpty(suffix)) return;
+            lock (LogLock)
+            {
+                currentSuffix = suffix;
+                try { if (writer != null) { writer.Dispose(); writer = null; } } catch (Exception) { writer = null; }
+                File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AutoExport", "export" + suffix + ".log");
+            }
+        }
+
+        internal static string GetSuffix() { return currentSuffix; }
 
         private static StreamWriter OpenWriter()
         {

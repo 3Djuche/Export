@@ -250,7 +250,11 @@ function syncControls() {
     for (const [selector, key] of Object.entries(textSettings)) if ($(selector).value !== (settings[key] ?? "")) $(selector).value = settings[key] ?? "";
     $("#output-location").value = settings.OutputLocation;
     $("#all-configurations").checked = Boolean(settings.AllConfigurations);
-    for (const radio of $$('input[name="step-ap"]')) radio.checked = Number(radio.value) === settings.StepAP;
+    for (const radio of $$('input[name="step-ap"]')) {
+        radio.checked = Number(radio.value) === settings.StepAP;
+        radio.disabled = Boolean(settings.FastStep);
+    }
+    $("#fast-step").checked = Boolean(settings.FastStep);
     $("#dxf-version").value = settings.DxfVersion;
     for (const box of $$("[data-flat-option]")) box.checked = (settings.FlatOptions & Number(box.dataset.flatOption)) !== 0;
     $("#folder-per-format").checked = Boolean(settings.FolderPerFormat);
@@ -261,8 +265,13 @@ function syncControls() {
     $("#uncheck-excluded").checked = Boolean(settings.UncheckExcluded);
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
     $("#export-in-my-solidworks").checked = Boolean(settings.ExportInMySolidWorks);
+    $("#use-export-cache").checked = settings.UseExportCache !== false;
+    const workers = Math.max(1, Math.min(4, Number(settings.BackgroundWorkers) || 1));
+    $("#background-workers").value = String(workers);
+    $("#background-workers").disabled = Boolean(settings.ExportInMySolidWorks);
     $("#skip-unchanged").checked = Boolean(settings.SkipUnchanged);
     $("#label-combined").checked = Boolean(settings.LabelCombined);
+    $("#direct-dxf").checked = settings.DirectDxf !== false;
     $("#plate-flats").checked = Boolean(settings.PlateFlats);
     renderLibraryFolders();
     $("#export-report").checked = Boolean(settings.ExportReport);

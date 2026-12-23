@@ -2,6 +2,11 @@
 
 for (const radio of $$('input[name="step-ap"]'))
     radio.addEventListener("change", () => { if (radio.checked) { settings.StepAP = Number(radio.value); update(); } });
+$("#fast-step").addEventListener("change", () => {
+    settings.FastStep = $("#fast-step").checked;
+    for (const radio of $$('input[name="step-ap"]')) radio.disabled = settings.FastStep;
+    update();
+});
 $("#dxf-version").addEventListener("change", () => { settings.DxfVersion = $("#dxf-version").value; update(); });
 for (const box of $$("[data-flat-option]")) {
     box.addEventListener("change", () => {
@@ -54,6 +59,7 @@ $("#add-library-folder").addEventListener("click", async () => {
     renderLibraryFolders();
     update();
 });
+$("#direct-dxf").addEventListener("change", () => { settings.DirectDxf = $("#direct-dxf").checked; update(); });
 $("#plate-flats").addEventListener("change", () => {
     settings.PlateFlats = $("#plate-flats").checked;
     rescanNeeded = true;
@@ -73,7 +79,13 @@ for (const [selector, key, flag] of [["#uncheck-toolbox", "UncheckToolbox", "too
     });
 }
 $("#open-folder-after").addEventListener("change", () => { settings.OpenFolder = $("#open-folder-after").checked; update(); });
-$("#export-in-my-solidworks").addEventListener("change", () => { settings.ExportInMySolidWorks = $("#export-in-my-solidworks").checked; update(); });
+$("#export-in-my-solidworks").addEventListener("change", () => { settings.ExportInMySolidWorks = $("#export-in-my-solidworks").checked; $("#background-workers").disabled = settings.ExportInMySolidWorks; update(); });
+$("#use-export-cache").addEventListener("change", () => { settings.UseExportCache = $("#use-export-cache").checked; update(); });
+$("#background-workers").addEventListener("change", () => {
+    const n = Math.floor(Number($("#background-workers").value));
+    settings.BackgroundWorkers = n >= 1 && n <= 4 ? n : 1;
+    update();
+});
 $("#label-combined").addEventListener("change", () => { settings.LabelCombined = $("#label-combined").checked; update(); });
 $("#export-report").addEventListener("change", () => { settings.ExportReport = $("#export-report").checked; update(); });
 $("#export-zip").addEventListener("change", () => { settings.ExportZip = $("#export-zip").checked; update(); });

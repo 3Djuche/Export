@@ -224,7 +224,8 @@
             <label class="check"><input type="radio" name="step-ap" value="214"> AP214</label>
             <label class="check"><input type="radio" name="step-ap" value="242"> AP242</label>
           </div>
-          <p class="hint">AP214 keeps colors and is what most CAM and CAD programs expect. AP242 needs a recent SolidWorks.</p>
+          <label class="check"><input type="checkbox" id="fast-step"> Fast STEP (geometry only — uses AP203 and skips appearances, face/edge colors &amp; periodic splits)</label>
+          <p class="hint">AP214 keeps colors and is what most CAM and CAD programs expect. AP242 needs a recent SolidWorks. Fast STEP can cut large assembly and gear STEP export times by 20–40% when colors aren't needed.</p>
         </fieldset>
         <fieldset id="format-options-set">
           <legend>3D format options</legend>
@@ -243,6 +244,7 @@
           <label class="check"><input type="checkbox" data-flat-option="8"> Sketches</label>
           <label class="check"><input type="checkbox" data-flat-option="2"> Hidden edges</label>
           <label class="check"><input type="checkbox" data-flat-option="16"> Merge coplanar faces</label>
+          <label class="check"><input type="checkbox" id="direct-dxf"> Fast direct DXF export (writes clean flat patterns and plates directly from geometry; falls back to SolidWorks automatically)</label>
           <label class="check"><input type="checkbox" id="plate-flats"> Give plates a flat pattern too</label>
           <p class="hint">A plate is a body that isn't sheet metal but is flat and of one thickness, such as a plate modeled as an extrude. Its DXF or DWG is the outline of its face, with its holes. Plates have no bend lines; in a drawing, a plate is drawn looking straight at its face.</p>
           <span>Purchased, vendor and library parts get no flat patterns: Toolbox parts, and parts in these folders (and the folders inside them):</span>
@@ -372,7 +374,17 @@
         <fieldset>
           <legend>Where exports run</legend>
           <label class="check"><input type="checkbox" id="export-in-my-solidworks"> Export in my SolidWorks instead of in the background</label>
-          <p class="hint">Off (best): exports run in a SolidWorks of their own, out of sight, so yours stays free and a crash there costs you nothing; changed documents are saved first. On: your SolidWorks is busy until the export finishes, and nothing is saved for it. An export set for later always runs in the background.</p>
+          <label class="check"><input type="checkbox" id="use-export-cache"> Reuse cached exports for unchanged parts across folders</label>
+          <div class="field-row sub-option">
+            <label for="background-workers">Background workers</label>
+            <select id="background-workers">
+              <option value="1">1 (recommended)</option>
+              <option value="2">2 (parallel, high CPU/RAM)</option>
+              <option value="3">3 (high memory)</option>
+              <option value="4">4 (maximum)</option>
+            </select>
+          </div>
+          <p class="hint">Off (best): exports run in SolidWorks instance(s) of their own, out of sight, so yours stays free and a crash there costs you nothing; changed documents are saved first. Using 2 workers splits large assemblies across two background SolidWorks instances in parallel. On: your SolidWorks is busy until the export finishes, and nothing is saved for it. An export set for later always runs in the background.</p>
         </fieldset>
         <fieldset>
           <legend>After exporting</legend>

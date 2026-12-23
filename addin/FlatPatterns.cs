@@ -41,7 +41,7 @@ namespace AutoExport
                 var plate = PlateFor(model, part, item);
                 if (plate != null)
                 {
-                    WritePlate(model, part, plate, String.IsNullOrEmpty(item) ? row.Title : item, file);
+                    WritePlate(model, part, plate, String.IsNullOrEmpty(item) ? row.Title : item, file, settings);
                     return messages;
                 }
             }
@@ -51,12 +51,13 @@ namespace AutoExport
             var flatPatterns = preReadFlatPatterns ?? FlatPatternFeatures(model);
             ExportLog.Note("  " + flatPatterns.Count + " flat patterns, " + items.Count + " sheet-metal cut-list items");
             IFeature flatPattern = flatPatterns.Count == 1 ? flatPatterns[0] : null;
+            CutListItem matchedItem = null;
             if (!String.IsNullOrEmpty(item) && (flatPatterns.Count > 1 || items.Count > 1))
             {
                 ExportLog.Note("  finding the flat pattern of " + item);
-                var match = items.FirstOrDefault(candidate => candidate.Feature.Name == item);
-                if (match == null) throw new InvalidOperationException("Cut-list item " + item + " is no longer in " + row.Title + ". Click Refresh.");
-                flatPattern = FlatPatternFor(model, flatPatterns, match.Bodies);
+                matchedItem = items.FirstOrDefault(candidate => candidate.Feature.Name == item);
+                if (matchedItem == null) throw new InvalidOperationException("Cut-list item " + item + " is no longer in " + row.Title + ". Click Refresh.");
+                flatPattern = FlatPatternFor(model, flatPatterns, matchedItem.Bodies);
                 if (flatPattern == null)
                     throw new InvalidOperationException("Couldn't tell which of " + row.Title + "'s flat patterns is " + item +
                         ", so it wasn't exported. Check that each sheet-metal body has its own flat pattern, then click Refresh.");
@@ -94,6 +95,21 @@ namespace AutoExport
                             }
                         }
                         catch (COMException) { }
+                    if (dxf && settings.DirectDxf && (options & ~(FlatGeometry | FlatBendLines)) == 0)
+                    {
+                        var flatBody = FlattenedBodyFor(model, part, target, item);
+                        List<BendLine> directBends = null;
+                        if ((options & FlatBendLines) != 0 && target != null)
+                        {
+                            string unusedProb;
+                            directBends = ReadBends(model, target, false, out unusedProb);
+                        }
+                        if (flatBody != null && DirectDxf.TryWriteBodyDxf(model, flatBody, file, settings, options, null, directBends))
+                        {
+                            ExportLog.Note("  direct DXF of " + (target == null ? row.Title : target.Name) + " (bypassed ExportToDWG2)");
+                            return messages;
+                        }
+                    }
                     ExportFlat(model, part, selected, file, options);
                 }
                 finally
@@ -112,7 +128,7 @@ namespace AutoExport
             }
 
             // Read folded bend metadata first (PartBends requires the folded body faces), then unsuppress the target
-            // flat pattern once across ExportToDWG2 + ReadBends (+ fallback export if needed) and restore it in finally.
+            // flat pattern once across DirectDxf / ExportToDWG2 + ReadBends (+ fallback export if needed) and restore in finally.
             string stem = Path.Combine(Path.GetTempPath(), "auto-export-" + Guid.NewGuid().ToString("N"));
             string without = stem + "-without.dxf", with = stem + "-with.dxf";
             var bendSource = flatPattern ?? flatPatterns.FirstOrDefault();
@@ -131,6 +147,19 @@ namespace AutoExport
                             folded = PartBends(model, bendSource, out partNote);
                         }
                         catch (Exception error) { ExportLog.Note("    the part's bends couldn't be read: " + error.Message); }
+                    // Fast path for 0-bend sheet metal: if the folded body has no bends and is already a clean flat plate,
+                    // write its DXF directly without unsuppressing or calling ExportToDWG2!
+                    if (settings.DirectDxf && (options & ~(FlatGeometry | FlatBendLines)) == 0 &&
+                        folded != null && folded.Count == 0)
+                    {
+                        var foldedBody = matchedItem != null ? matchedItem.Bodies.OfType<IBody2>().FirstOrDefault()
+                            : (bodies != null && bodies.Length == 1 ? bodies[0] as IBody2 : null);
+                        if (foldedBody != null && DirectDxf.TryWriteBodyDxf(model, foldedBody, file, settings, FlatGeometry, null, null))
+                        {
+                            ExportLog.Note("  direct DXF of 0-bend sheet metal " + bendSource.Name + " (bypassed flatten + ExportToDWG2)");
+                            return messages;
+                        }
+                    }
                     if (wasSuppressed)
                         try
                         {
@@ -151,13 +180,27 @@ namespace AutoExport
                     NoteFormat = settings.BendNoteFormat, SplitDirection = settings.BendSplitDirection,
                     DownLayer = settings.BendDownLayer, DownColor = settings.BendDownColor, DownLinetype = settings.BendDownLinetype
                 };
-                ExportFlat(model, part, selected, with, options | FlatBendLines);
 
                 string problem;
                 ExportLog.Note("  reading bends of " + (bendSource == null ? "(no flat pattern)" : bendSource.Name));
                 var bends = ReadBends(model, bendSource, settings.BendNotes, out problem, folded, partNote);
                 ExportLog.Note("  " + bends.Count + " bend lines" + (problem == null ? "" : " (" + problem + ")"));
                 if (problem != null && settings.BendNotes) messages.Add(problem);
+
+                if (settings.DirectDxf && (options & ~(FlatGeometry | FlatBendLines)) == 0)
+                {
+                    var flatBody = FlattenedBodyFor(model, part, bendSource, item, bends);
+                    if (flatBody != null && DirectDxf.TryWriteBodyDxf(model, flatBody, file, settings, options | FlatBendLines, style, bends))
+                    {
+                        ExportLog.Note("  direct DXF of " + (bendSource == null ? row.Title : bendSource.Name) +
+                            " (" + bends.Count + " bend lines; bypassed ExportToDWG2)");
+                        return messages;
+                    }
+                    if (flatBody == null) ExportLog.Note("  direct DXF fallback (couldn't resolve flattened body for " + (item ?? "") + ")");
+                }
+
+                ExportFlat(model, part, selected, with, options | FlatBendLines);
+
                 // No bends (a flat body): SolidWorks' export is the file; there are no bend lines to style or note.
                 if (bends.Count == 0 && problem == null)
                 {
@@ -516,6 +559,68 @@ namespace AutoExport
                 visit(feature.GetFirstSubFeature() as IFeature);
             }
             return found;
+        }
+
+        // Returns the fresh flattened IBody2 after a flat pattern is unsuppressed (without calling AccessSelections).
+        private static IBody2 FlattenedBodyFor(IModelDoc2 model, IPartDoc part, IFeature flatPattern, string item, IList<BendLine> bends = null)
+        {
+            var fresh = part.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            if (fresh == null || fresh.Length == 0) return null;
+            var solids = fresh.OfType<IBody2>().ToList();
+            if (solids.Count == 1) return solids[0];
+            if (flatPattern != null)
+            {
+                // 1. Direct FixedFace2 -> GetBody() (no AccessSelections needed when SolidWorks exposes it directly).
+                try
+                {
+                    var def = flatPattern.GetDefinition();
+                    var direct = BodyOf(LateGet(def, "FixedFace2") ?? LateGet(def, "FixedFace"));
+                    if (direct != null) return direct;
+                }
+                catch (Exception) { }
+                // 2. Match by flat-pattern feature name or cached folded fixed-body name.
+                var byFeatureName = solids.FirstOrDefault(b => String.Equals(b.Name, flatPattern.Name, StringComparison.OrdinalIgnoreCase));
+                if (byFeatureName != null) return byFeatureName;
+                string key = "";
+                try { key = FixedBodyKey(model.GetTitle(), ActiveConfiguration(model), flatPattern.Name); } catch (COMException) { }
+                string fixedName;
+                if (key.Length > 0 && FixedBodyNames.TryGetValue(key, out fixedName) && !String.IsNullOrEmpty(fixedName))
+                {
+                    var byFixed = solids.FirstOrDefault(b => String.Equals(b.Name, fixedName, StringComparison.OrdinalIgnoreCase));
+                    if (byFixed != null) return byFixed;
+                }
+            }
+            // 3. Match by cut-list item name (note: SolidWorks updates cut-list bodies after flattening).
+            if (!String.IsNullOrEmpty(item))
+            {
+                var cutItem = SheetMetalItems(model).FirstOrDefault(c => String.Equals(c.Feature.Name, item, StringComparison.Ordinal));
+                if (cutItem != null && cutItem.Bodies != null)
+                {
+                    var b = cutItem.Bodies.OfType<IBody2>().FirstOrDefault();
+                    if (b != null) return b;
+                }
+            }
+            // 4. Spatial match: if we have 3D bend-line coordinates, find the solid body whose bounding box contains its midpoint.
+            if (bends != null && bends.Count > 0 && bends[0].HasModelCoords)
+            {
+                double mx = (bends[0].ModelX1 + bends[0].ModelX2) * 0.5;
+                double my = (bends[0].ModelY1 + bends[0].ModelY2) * 0.5;
+                double mz = (bends[0].ModelZ1 + bends[0].ModelZ2) * 0.5;
+                foreach (var b in solids)
+                {
+                    try
+                    {
+                        var box = b.GetBodyBox() as double[];
+                        if (box != null && box.Length >= 6 &&
+                            mx >= box[0] - 1e-3 && mx <= box[3] + 1e-3 &&
+                            my >= box[1] - 1e-3 && my <= box[4] + 1e-3 &&
+                            mz >= box[2] - 1e-3 && mz <= box[5] + 1e-3)
+                            return b;
+                    }
+                    catch (COMException) { }
+                }
+            }
+            return null;
         }
 
         // The flat-pattern feature that flattens one of `bodies`: its fixed face (or edge) is on that body.

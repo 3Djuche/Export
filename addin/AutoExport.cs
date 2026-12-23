@@ -80,6 +80,18 @@ namespace AutoExport
             SolidWorksApp = app;
             try
             {
+                string workerPipe = System.Environment.GetEnvironmentVariable(InProcessPipeEnv);
+                if (!String.IsNullOrEmpty(workerPipe))
+                {
+                    string logSuffix = System.Environment.GetEnvironmentVariable(InProcessLogSuffixEnv);
+                    if (!String.IsNullOrEmpty(logSuffix)) ExportLog.SetSuffix(logSuffix);
+                    dispatcher = new System.Windows.Forms.Control();
+                    if (dispatcher.Handle == IntPtr.Zero)
+                        throw new InvalidOperationException("Could not create the add-in's message window.");
+                    try { MathUtility = LateCall(app, "GetMathUtility"); } catch (Exception) { MathUtility = null; }
+                    StartInProcessPipeServer(workerPipe);
+                    return true;
+                }
                 if (!app.SetAddinCallbackInfo2(0, this, cookie))
                     throw new InvalidOperationException("SolidWorks could not register the add-in callbacks.");
                 dispatcher = new System.Windows.Forms.Control();
@@ -125,6 +137,7 @@ namespace AutoExport
 
         public bool DisconnectFromSW()
         {
+            StopInProcessPipeServer();
             if (session != null)
             {
                 RestoreLightweight(session);

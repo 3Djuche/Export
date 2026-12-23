@@ -198,6 +198,10 @@ namespace AutoExport
             }).ToList();
         }
 
+        private static readonly HashSet<string> FastStepOffKeys = new HashSet<string>(StringComparer.Ordinal) {
+            "step.appearances", "step.faceedge", "step.split", "step.curves"
+        };
+
         // Sets the chosen options that apply to what's being exported, and returns what puts SolidWorks' own back.
         private Action ApplyFormatOptions(Session current, Output[] outputs, ExportSettings settings)
         {
@@ -206,8 +210,14 @@ namespace AutoExport
             var formats = new HashSet<string>(outputs.Where(output => output.Kind == "model" || output.Kind == "body").Select(output => output.Format ?? ""));
             foreach (var option in FormatOptions())
             {
+                if (!option.Formats.Any(formats.Contains)) continue;
                 int value;
-                if (!chosen.TryGetValue(option.Key, out value) || !option.Formats.Any(formats.Contains)) continue;
+                bool hasChosen = chosen.TryGetValue(option.Key, out value);
+                if (!hasChosen)
+                {
+                    if (settings.FastStep && option.Toggle && FastStepOffKeys.Contains(option.Key)) value = 0;
+                    else continue;
+                }
                 if (!option.Choices.Any(choice => choice.Key == value)) continue;
                 var target = option;
                 try

@@ -29,6 +29,7 @@ namespace AutoExport
         // A plate's face to export, how thick it is, and its size in that face's plane (meters).
         internal sealed class PlateInfo
         {
+            public object Body;
             public object Face;
             public double Thickness, Length, Width;
             // Where the face's outline starts and which way its sides run: the export's alignment.
@@ -113,7 +114,7 @@ namespace AutoExport
             double height = Dot(top.Item3, normal3);
             var origin = Add(Add(Scale(xAxis, minX), Scale(yAxis, minY)), Scale(normal3, height));
             return new PlateInfo {
-                Face = top.Item1, Thickness = thickness, Length = Math.Max(across, up), Width = Math.Min(across, up),
+                Body = body, Face = top.Item1, Thickness = thickness, Length = Math.Max(across, up), Width = Math.Min(across, up),
                 Origin = origin, XAxis = xAxis, YAxis = yAxis, Normal = normal3
             };
         }
@@ -206,10 +207,17 @@ namespace AutoExport
             return value.ToString("F" + places, CultureInfo.InvariantCulture);
         }
 
-        // Writes a plate's face to a DXF or DWG: the face selected, then SolidWorks' faces export, lined up with the
-        // plate's own sides. If SolidWorks won't take that alignment, it's exported as SolidWorks places it.
-        private static void WritePlate(IModelDoc2 model, IPartDoc part, PlateInfo plate, string name, string file)
+        // Writes a plate's face to a DXF or DWG: tries DirectDxf first for clean planar plates in DXF (~20 ms), falling
+        // back automatically to SolidWorks' ExportToDWG2 if beveled, chamfered, countersunk, spline-edged, or DWG.
+        private static void WritePlate(IModelDoc2 model, IPartDoc part, PlateInfo plate, string name, string file, ExportSettings settings = null)
         {
+            if (settings != null && settings.DirectDxf && file.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase) &&
+                DirectDxf.TryWriteBodyDxf(model, plate.Body, file, settings, FlatGeometry, null, null,
+                    plate.Origin, plate.XAxis, plate.YAxis, plate.Normal))
+            {
+                ExportLog.Note("  direct DXF of plate " + name + " (bypassed ExportToDWG2)");
+                return;
+            }
             var alignment = plate.Origin.Concat(plate.XAxis).Concat(plate.YAxis).Concat(plate.Normal).ToArray();
             // Lined up, then as SolidWorks places it; then both again with the part in a window of its own, should it
             // be exported where an assembly has it loaded.
