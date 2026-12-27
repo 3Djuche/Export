@@ -1,5 +1,5 @@
 {
-  "productName": "Auto Export",
+  "productName": "Export",
   "version": "0.1.0",
   "identifier": "com.autoexport.window",
   "build": {
@@ -9,7 +9,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Auto Export",
+        "title": "Export",
         "width": 1100,
         "height": 740,
         "minWidth": 760,

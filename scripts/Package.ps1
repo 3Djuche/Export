@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-# Builds the Windows setup program, build\AutoExport-setup-<version>.exe, from what Build.cmd put in build\.
+# Builds the Windows setup program, build\Export-setup-<version>.exe, from what Build.cmd put in build\.
 # Needs Inno Setup 6 (free): https://jrsoftware.org/isdl.php, or: winget install JRSoftware.InnoSetup
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'build'
@@ -9,12 +9,12 @@ foreach ($path in @($dll, $exe)) {
     if (!(Test-Path -LiteralPath $path)) { throw "Missing $path. Run Build.cmd first." }
 }
 
-# One version for everything: the window's (tauri.conf.json) must match the add-in's (AutoExport.cs).
+# One version for everything: the window's (tauri.conf.json) must match the add-in's (ExportAddIn.cs).
 $version = (Get-Content -Raw (Join-Path $root 'window\tauri.conf.json') | ConvertFrom-Json).version
-$source = Get-Content -Raw (Join-Path $root 'addin\AutoExport.cs')
+$source = Get-Content -Raw (Join-Path $root 'addin\ExportAddIn.cs')
 $match = [regex]::Match($source, 'const string Version = "([^"]+)"')
 if (!$match.Success -or $match.Groups[1].Value -ne $version) {
-    throw "Version mismatch: tauri.conf.json says $version but AutoExport.cs says $($match.Groups[1].Value). Make them the same and rebuild."
+    throw "Version mismatch: tauri.conf.json says $version but ExportAddIn.cs says $($match.Groups[1].Value). Make them the same and rebuild."
 }
 
 # The setup program installs only the add-in, never SolidWorks' own interop DLLs, so the add-in must have SolidWorks'
@@ -35,7 +35,7 @@ if (!$compiler) {
     throw 'Inno Setup 6 is not installed. Install it from https://jrsoftware.org/isdl.php (or run: winget install JRSoftware.InnoSetup), then run Package.cmd again.'
 }
 
-& $compiler /Q "/DAppVersion=$version" (Join-Path $root 'installer\AutoExport.iss')
+& $compiler /Q "/DAppVersion=$version" (Join-Path $root 'installer\Export.iss')
 if ($LASTEXITCODE) { throw 'Inno Setup could not build the setup program.' }
-$setup = Join-Path $out "AutoExport-setup-$version.exe"
+$setup = Join-Path $out "Export-setup-$version.exe"
 Write-Host "Built $setup"

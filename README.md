@@ -1,13 +1,13 @@
-# Auto-Export
+# Export
 
 A SolidWorks add-in that exports a part or a whole assembly in one go: every part (and, if you like, every
 sub-assembly) to **STEP** or any other 3D format SolidWorks writes, and every sheet-metal part's **flat patterns to
 DXF or DWG**, named and filed the way you set up.
 
-It has the same window, themes and settings style as [Auto Cut List](https://github.com/3Djuche/Auto-Cut-List), and the
-two work together: flat-pattern file names can use the Description that Auto Cut List writes to each cut-list item.
+It has the same window, themes and settings style as [CutList](https://github.com/3Djuche/CutList), and the
+two work together: flat-pattern file names can use the Description that CutList writes to each cut-list item.
 
-![The Auto Export window with an assembly scanned](docs/images/main-window.png)
+![The Export window with an assembly scanned](docs/images/main-window.png)
 
 **[Read the user guide](docs/user-guide.md)** for everything it does.
 
@@ -59,19 +59,19 @@ two work together: flat-pattern file names can use the Description that Auto Cut
 
 ## Install
 
-1. Download **AutoExport-setup-<version>.exe** from the latest release.
+1. Download **Export-setup-<version>.exe** from the latest release.
 2. Save your work and close SolidWorks, then run the setup program and approve the administrator prompt. The files
    aren't code-signed, so Windows SmartScreen may warn about an unrecognized app; choose **More info > Run anyway**.
-3. Leave **Load Auto Export every time SolidWorks starts** checked (or check **Auto Export** under **Tools > Add-Ins** later).
-4. Open a part or assembly and choose **Tools > Auto Export > Export Files**.
+3. Leave **Load Export every time SolidWorks starts** checked (or check **Export** under **Tools > Add-Ins** later).
+4. Open a part or assembly and choose **Tools > Export > Export Files**.
 
-The add-in is installed to `C:\Program Files\Auto Export for SolidWorks`. IT can install it silently with
-`AutoExport-setup-<version>.exe /VERYSILENT`. To uninstall, close SolidWorks and remove **Auto Export** under Windows
+The add-in is installed to `C:\Program Files\Export for SolidWorks`. IT can install it silently with
+`Export-setup-<version>.exe /VERYSILENT`. To uninstall, close SolidWorks and remove **Export** under Windows
 **Settings > Apps > Installed apps**. Settings and presets stay in your Windows profile.
 
 ## Quick start
 
-1. Open an assembly and choose **Tools > Auto Export > Export Files**.
+1. Open an assembly and choose **Tools > Export > Export Files**.
 2. Check the rows to export. Each row's **Formats** column says what it's exported in (STEP, plus DXF flat patterns
    for sheet metal, to start with); click it to change that row. Each row shows the files it will write.
 3. To change what every row of a kind starts with, use **Settings > Export options > Formats rows start with**.
@@ -88,7 +88,7 @@ Double-click **Build.cmd** (or run `.\scripts\Build.ps1`). It builds `AutoExport
 To try a build on your own PC, run **Install.cmd** (`.\scripts\Install.ps1 -Uninstall` from an administrator PowerShell
 removes it). To make the setup program, install [Inno Setup 6](https://jrsoftware.org/isdl.php)
 (`winget install JRSoftware.InnoSetup`) and double-click **Package.cmd**. The version comes from
-`window/tauri.conf.json` and must match `Version` in `addin/AutoExport.cs`.
+`window/tauri.conf.json` and must match `Version` in `addin/ExportAddIn.cs`.
 
 **Repository layout.**
 
@@ -99,10 +99,10 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | `worker/` | `Worker.cs`, built as `AutoExport.Worker.exe`: the background program that runs the export queue |
 | `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`, see below) |
 | `icons/window/` | The window's icons; Build copies them into `window/ui/icons` |
-| `icons/app/` | The program icon: `auto-export.svg` (master) and simplified versions for small sizes (`auto-export-medium.svg` for 30–64 px, `auto-export-small.svg` for 16–24 px), each with a 1024 px `.png`; and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
+| `icons/app/` | The program icon: `export.svg` (master) and simplified versions for small sizes (`export-medium.svg` for 30–64 px, `export-small.svg` for 16–24 px), each with a 1024 px `.png`; and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |
 | `icons/addin/` | The program icon as PNGs for the SolidWorks menu and Add-Ins list |
 | `scripts/` | The PowerShell scripts the .cmd files run |
-| `installer/` | The Inno Setup script (`AutoExport.iss`) |
+| `installer/` | The Inno Setup script (`Export.iss`) |
 | `tests/` | Add-in tests (`addin/`) and window tests (`*.test.js`, with `harness.js` and `fixtures.js`) |
 | `docs/` | The user guide and `ICON-CREDITS.md` |
 | `build/` | Everything Build makes (not in git) |
@@ -111,7 +111,7 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 
 | File | What it does |
 |---|---|
-| `AutoExport.cs` | Registration, the SolidWorks menu command, the version, and configurations |
+| `ExportAddIn.cs` | Registration, the SolidWorks menu command, the version, and configurations |
 | `Session.cs` | Starting the window, its messages to and from the add-in, and the documents open in SolidWorks |
 | `Requests.cs` | Each request from the window, and the folder dialog |
 | `Scan.cs` | Scanning a part or assembly: rows, bodies, flat patterns, cut lists and properties |

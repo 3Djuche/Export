@@ -16,7 +16,7 @@ using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
 [assembly: ComVisible(false)]
-[assembly: AssemblyTitle("Auto Export")]
+[assembly: AssemblyTitle("Export")]
 [assembly: AssemblyVersion("0.1.0.0")]
 
 namespace AutoExport
@@ -64,9 +64,9 @@ namespace AutoExport
             using (var key = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\SOLIDWORKS\AddIns\" + type.GUID.ToString("B")))
             {
                 key.SetValue("", 0, RegistryValueKind.DWord);
-                key.SetValue("Title", "Auto Export");
+                key.SetValue("Title", "Export");
                 key.SetValue("Description", "Export parts and assemblies to STEP and other 3D formats, and sheet metal to DXF or DWG flat patterns.");
-                string icon = Path.Combine(Path.GetDirectoryName(type.Assembly.Location), "icons", "auto-export_16.png");
+                string icon = Path.Combine(Path.GetDirectoryName(type.Assembly.Location), "icons", "export_16.png");
                 if (File.Exists(icon)) key.SetValue("Icon Path", icon);
             }
         }
@@ -113,15 +113,15 @@ namespace AutoExport
                 else
                 {
                     int error = 0;
-                    // Built fresh on every start, icon included (see Auto Cut List for why).
-                    var group = commands.CreateCommandGroup2(GroupId, "Auto Export",
-                        "Export parts, assemblies and flat patterns", "Auto Export", -1, true, ref error);
+                    // Built fresh on every start, icon included (see CutList for why).
+                    var group = commands.CreateCommandGroup2(GroupId, "Export",
+                        "Export parts, assemblies and flat patterns", "Export", -1, true, ref error);
                     if (group == null)
                         throw new InvalidOperationException("Could not create the command group (" + error + ").");
 
                     string iconFolder = Path.Combine(Path.GetDirectoryName(typeof(AddIn).Assembly.Location), "icons");
                     var icons = new[] { 20, 32, 40, 64, 96, 128 }.Select(size =>
-                        Path.Combine(iconFolder, "auto-export_" + size + ".png")).ToArray();
+                        Path.Combine(iconFolder, "export_" + size + ".png")).ToArray();
                     bool hasIcons = icons.All(File.Exists);
                     if (hasIcons)
                     {
@@ -251,7 +251,7 @@ namespace AutoExport
                 int id = app.AddMenuItem4(
                     documentTypes[i],
                     addinCookie,
-                    "Auto Export@Rray Tools@&Tools",
+                    "Export@Rray Tools@&Tools",
                     -1,
                     "OpenExport",
                     "CanOpen",
@@ -263,7 +263,7 @@ namespace AutoExport
                     id = app.AddMenuItem4(
                         documentTypes[i],
                         addinCookie,
-                        "Auto Export@Rray Tools@&Tools",
+                        "Export@Rray Tools@&Tools",
                         -1,
                         "OpenExport",
                         "CanOpen",

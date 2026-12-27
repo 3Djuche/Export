@@ -405,7 +405,7 @@ $("#preset-import").addEventListener("click", async () => {
     if (message?.type !== "presetFile") { if (message?.message) presetStatus.textContent = message.message; return; }
     let preset = null;
     try { preset = validatePreset(JSON.parse(message.text)); } catch { preset = null; }
-    if (!preset) { presetStatus.textContent = message.file + " isn't an Auto Export preset."; return; }
+    if (!preset) { presetStatus.textContent = message.file + " isn't an Export preset."; return; }
     const add = () => putPreset(preset, "Imported preset " + preset.name + ".");
     if (findPreset(preset.name)) {
         askPreset("Replace preset " + findPreset(preset.name).name + " with the one in " + message.file + "?", add);

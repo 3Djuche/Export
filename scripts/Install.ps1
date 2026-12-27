@@ -31,7 +31,8 @@ foreach ($process in (@(Get-Process 'AutoExport.Worker' -ErrorAction SilentlyCon
     $process.WaitForExit(10000) | Out-Null
 }
 
-$destination = Join-Path $env:ProgramFiles 'Auto Export for SolidWorks'
+$destination = Join-Path $env:ProgramFiles 'Export for SolidWorks'
+$oldDestination = Join-Path $env:ProgramFiles 'Auto Export for SolidWorks'
 $dll = Join-Path $destination 'AutoExport.dll'
 $regAsm = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'
 $uiName = 'auto-export-window.exe'
@@ -43,22 +44,25 @@ if ($Uninstall) {
         & $regAsm $dll /unregister
         if ($LASTEXITCODE -ne 0) { throw "Unregistration failed ($LASTEXITCODE)." }
     }
-    $iconFolder = Join-Path $destination 'icons'
-    if (Test-Path -LiteralPath $iconFolder) {
-        Get-ChildItem -LiteralPath $iconFolder -Filter 'auto-export_*.png' -File | Remove-Item
-        if (-not (Get-ChildItem -LiteralPath $iconFolder -Force)) { Remove-Item -LiteralPath $iconFolder }
+    foreach ($folder in @($destination, $oldDestination)) {
+        $iconFolder = Join-Path $folder 'icons'
+        if (Test-Path -LiteralPath $iconFolder) {
+            Get-ChildItem -LiteralPath $iconFolder -Filter 'export_*.png' -File | Remove-Item
+            Get-ChildItem -LiteralPath $iconFolder -Filter 'auto-export_*.png' -File | Remove-Item
+            if (-not (Get-ChildItem -LiteralPath $iconFolder -Force)) { Remove-Item -LiteralPath $iconFolder }
+        }
+        foreach ($name in ($interop + $uiName + $workerName + 'AutoExport.dll')) {
+            $path = Join-Path $folder $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
+        if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) { Remove-Item -LiteralPath $folder }
     }
-    foreach ($name in ($interop + $uiName + $workerName + 'AutoExport.dll')) {
-        $path = Join-Path $destination $name
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
-    }
-    if ((Test-Path -LiteralPath $destination) -and -not (Get-ChildItem -LiteralPath $destination -Force)) { Remove-Item -LiteralPath $destination }
-    # The name and icon for Auto Export's notifications (Notify.cs).
+    # The name and icon for Export's notifications (Notify.cs).
     Remove-Item -LiteralPath 'HKCU:\Software\Classes\AppUserModelId\AutoExport.Notifications' -Recurse -ErrorAction SilentlyContinue
     # The scheduled task for exports set for later, if the add-in made one.
     & schtasks.exe /Query /TN 'Auto Export scheduled' *> $null
     if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN 'Auto Export scheduled' /F | Out-Null }
-    Write-Host 'Auto Export was uninstalled.'
+    Write-Host 'Export was uninstalled.'
     return
 }
 
@@ -79,8 +83,21 @@ foreach ($path in $dependencies) {
 }
 
 $iconSource = Join-Path $root 'icons\addin'
-$icons = @(Get-ChildItem -LiteralPath $iconSource -Filter 'auto-export_*.png' -File -ErrorAction SilentlyContinue)
+$icons = @(Get-ChildItem -LiteralPath $iconSource -Filter 'export_*.png' -File -ErrorAction SilentlyContinue)
 if ($icons.Count -eq 0) { throw "Required files missing: the add-in icons in $iconSource" }
+
+if (Test-Path -LiteralPath $oldDestination) {
+    $oldIcons = Join-Path $oldDestination 'icons'
+    if (Test-Path -LiteralPath $oldIcons) {
+        Get-ChildItem -LiteralPath $oldIcons -Filter 'auto-export_*.png' -File | Remove-Item
+        if (-not (Get-ChildItem -LiteralPath $oldIcons -Force)) { Remove-Item -LiteralPath $oldIcons }
+    }
+    foreach ($name in ($interop + $uiName + $workerName + 'AutoExport.dll')) {
+        $path = Join-Path $oldDestination $name
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
+    if (-not (Get-ChildItem -LiteralPath $oldDestination -Force)) { Remove-Item -LiteralPath $oldDestination }
+}
 
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 foreach ($name in $interop) {
@@ -90,9 +107,10 @@ foreach ($name in $interop) {
 Copy-Item -LiteralPath (@($source, $ui, $worker) + $dependencies) -Destination $destination -Force
 $iconDestination = Join-Path $destination 'icons'
 New-Item -ItemType Directory -Path $iconDestination -Force | Out-Null
+Get-ChildItem -LiteralPath $iconDestination -Filter 'auto-export_*.png' -File -ErrorAction SilentlyContinue | Remove-Item
 Copy-Item -LiteralPath $icons.FullName -Destination $iconDestination -Force
 # Files extracted from a downloaded ZIP carry a "blocked" mark that can stop SolidWorks loading them.
 Get-ChildItem -LiteralPath $destination -File -Recurse | Unblock-File
 & $regAsm $dll /codebase
 if ($LASTEXITCODE -ne 0) { throw "Registration failed ($LASTEXITCODE)." }
-Write-Host 'Installed. Open SolidWorks and enable Auto Export in Tools > Add-Ins.'
+Write-Host 'Installed. Open SolidWorks and enable Export in Tools > Add-Ins.'

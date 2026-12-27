@@ -32,7 +32,7 @@ namespace AutoExport
                 {
                     Interlocked.Increment(ref notificationsShowing);
                     picture = ok ? FinishedIcon() : null;
-                    tray = new Tray(WorkerIcon(), "Auto Export");
+                    tray = new Tray(WorkerIcon(), "Export");
                     tray.Clicked += () => {
                         try { if (!String.IsNullOrEmpty(folder) && Directory.Exists(folder)) Process.Start("explorer.exe", "\"" + folder + "\""); }
                         catch (Exception) { }
@@ -104,10 +104,10 @@ namespace AutoExport
         {
             try
             {
-                string icon = Path.Combine(Path.GetDirectoryName(typeof(AddIn).Assembly.Location), "icons", "auto-export_64.png");
+                string icon = Path.Combine(Path.GetDirectoryName(typeof(AddIn).Assembly.Location), "icons", "export_64.png");
                 using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + NotificationAppId))
                 {
-                    key.SetValue("DisplayName", "Auto Export");
+                    key.SetValue("DisplayName", "Export");
                     if (File.Exists(icon)) key.SetValue("IconUri", icon);
                     else key.DeleteValue("IconUri", false);
                 }

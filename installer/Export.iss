@@ -1,15 +1,15 @@
-; Auto Export for SolidWorks: the Windows setup program.
+; Export for SolidWorks: the Windows setup program.
 ; Built by scripts\Package.ps1 (Package.cmd) with Inno Setup 6 from the files Build.cmd puts in build\.
 ; Package.ps1 passes the version: /DAppVersion=0.1.0
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
-#define AppName "Auto Export"
+#define AppName "Export"
 ; The add-in's COM GUID, written with "{{" because a single "{" starts an Inno Setup constant.
 #define AddInGuid "{{1E64973B-2FDF-42A5-9976-1B3E2C715FC4}"
-#define RepoUrl "https://github.com/3Djuche/Auto-Export"
-#define GuideUrl "https://github.com/3Djuche/Auto-Export/blob/main/docs/user-guide.md"
+#define RepoUrl "https://github.com/3Djuche/Export"
+#define GuideUrl "https://github.com/3Djuche/Export/blob/main/docs/user-guide.md"
 #define WebView2Url "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 [Setup]
@@ -22,7 +22,7 @@ AppPublisher=3Djuche
 AppPublisherURL={#RepoUrl}
 AppSupportURL={#RepoUrl}/issues
 AppUpdatesURL={#RepoUrl}/releases
-DefaultDirName={autopf}\Auto Export for SolidWorks
+DefaultDirName={autopf}\Export for SolidWorks
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -35,7 +35,7 @@ SetupIconFile=..\icons\app\icon.ico
 UninstallDisplayIcon={app}\auto-export-window.exe
 UninstallDisplayName={#AppName} for SolidWorks
 OutputDir=..\build
-OutputBaseFilename=AutoExport-setup-{#AppVersion}
+OutputBaseFilename=Export-setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 ; Upgrading while SolidWorks has the add-in loaded: offer to close it rather than fail on a locked file.
@@ -47,11 +47,13 @@ VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
 
 [Tasks]
-Name: "startup"; Description: "Load Auto Export every time SolidWorks starts"
+Name: "startup"; Description: "Load Export every time SolidWorks starts"
 
 [InstallDelete]
 ; SolidWorks interop DLLs left by script installs; this build has SolidWorks' API types built in.
 Type: files; Name: "{app}\SolidWorks.Interop.*.dll"
+; Old icon filenames from earlier Auto Export installs.
+Type: files; Name: "{app}\icons\auto-export_*.png"
 
 [Files]
 Source: "..\build\AutoExport.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -63,8 +65,8 @@ Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\ICON-CREDITS.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Auto Export user guide"; Filename: "{#GuideUrl}"
-Name: "{group}\Uninstall Auto Export"; Filename: "{uninstallexe}"
+Name: "{group}\Export user guide"; Filename: "{#GuideUrl}"
+Name: "{group}\Uninstall Export"; Filename: "{uninstallexe}"
 
 [Run]
 ; Loads the add-in at SolidWorks start-up, the same as checking Start Up in Tools > Add-Ins. It's a per-user setting, and
@@ -80,7 +82,7 @@ Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export scheduled
 Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Classes\AppUserModelId\AutoExport.Notifications"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteNotificationName"
 
 [Messages]
-FinishedLabel=Auto Export is installed. Open SolidWorks and choose Tools > Auto Export > Export Files.%n%nIf it isn't there, check Auto Export under Tools > Add-Ins.
+FinishedLabel=Export is installed. Open SolidWorks and choose Tools > Export > Export Files.%n%nIf it isn't there, check Export under Tools > Add-Ins.
 
 [Code]
 const
@@ -159,7 +161,7 @@ var
 begin
   Result := SolidWorksClosed('installing');
   if Result and not HasWebView2() then
-    case SuppressibleMsgBox('Auto Export''s window needs the Microsoft Edge WebView2 Runtime, which isn''t installed on this PC.' + #13#10#13#10 +
+    case SuppressibleMsgBox('Export''s window needs the Microsoft Edge WebView2 Runtime, which isn''t installed on this PC.' + #13#10#13#10 +
         'Click Yes to open Microsoft''s download page (install the Evergreen Runtime, then run this setup again), ' +
         'No to install anyway, or Cancel to stop.', mbConfirmation, MB_YESNOCANCEL, IDNO) of
       IDYES:
@@ -184,7 +186,7 @@ begin
   if CurStep = ssPostInstall then
     if not Exec(RegAsm(), '"' + ExpandConstant('{app}\AutoExport.dll') + '" /codebase /silent', '', SW_HIDE,
         ewWaitUntilTerminated, Code) or (Code <> 0) then
-      SuppressibleMsgBox('Auto Export was copied, but registering it with SolidWorks failed (code ' + IntToStr(Code) + '). ' +
+      SuppressibleMsgBox('Export was copied, but registering it with SolidWorks failed (code ' + IntToStr(Code) + '). ' +
         'Make sure the .NET Framework 4.8 is installed, then run this setup again.', mbError, MB_OK, IDOK);
 end;
 

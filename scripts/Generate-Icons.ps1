@@ -8,9 +8,9 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $sources = @{
-    small = [Drawing.Image]::FromFile((Join-Path $root 'icons/app/auto-export-small.png'))
-    medium = [Drawing.Image]::FromFile((Join-Path $root 'icons/app/auto-export-medium.png'))
-    full = [Drawing.Image]::FromFile((Join-Path $root 'icons/app/auto-export.png'))
+    small = [Drawing.Image]::FromFile((Join-Path $root 'icons/app/export-small.png'))
+    medium = [Drawing.Image]::FromFile((Join-Path $root 'icons/app/export-medium.png'))
+    full = [Drawing.Image]::FromFile((Join-Path $root 'icons/app/export.png'))
 }
 # The window (Tauri) takes the first image in the ICO, so 32 px comes first. 30 and 36 are the taskbar's sizes at
 # 125% and 150% display scaling.
@@ -37,7 +37,7 @@ try {
             $bytes = $stream.ToArray()
             $frames += [pscustomobject]@{ Size = $size; Bytes = $bytes }
             if ($size -in @(16, 20, 32, 40, 64, 96, 128)) {
-                [IO.File]::WriteAllBytes((Join-Path $root "icons/addin/auto-export_$size.png"), $bytes)
+                [IO.File]::WriteAllBytes((Join-Path $root "icons/addin/export_$size.png"), $bytes)
             }
         } finally { $stream.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
     }
