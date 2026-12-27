@@ -1,18 +1,19 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Auto Export</title><link rel="stylesheet" href="style.css"><script src="viewer.js" defer></script><script src="window.js" defer></script><script src="names.js" defer></script><script src="table.js" defer></script><script src="details.js" defer></script><script src="host.js" defer></script><script src="documents.js" defer></script><script src="export.js" defer></script><script src="exports-page.js" defer></script><script src="batch.js" defer></script><script src="settings.js" defer></script><script src="start.js" defer></script></head>
+<head><meta charset="utf-8"><title>RRay // Auto Export</title><link rel="stylesheet" href="rray-tokens.css"><link rel="stylesheet" href="style.css"><script src="viewer.js" defer></script><script src="window.js" defer></script><script src="names.js" defer></script><script src="table.js" defer></script><script src="details.js" defer></script><script src="host.js" defer></script><script src="documents.js" defer></script><script src="export.js" defer></script><script src="exports-page.js" defer></script><script src="batch.js" defer></script><script src="settings.js" defer></script><script src="start.js" defer></script></head>
 <body>
 
 <div id="main-page" class="app">
   <header class="toolbar">
+    <span class="brand-title"><img class="brand-mark" src="icons/rray-tile.svg" alt="RRay" width="20" height="20"><span>RRay // Auto Export</span></span>
     <select id="document-select" aria-label="Part or assembly" title="The part or assembly being exported. Lists the parts and assemblies open in SolidWorks; choose one to scan it."></select>
-    <button type="button" id="refresh" class="icon-button" title="Refresh: scan the selected part or assembly again" aria-label="Refresh"><img src="icons/refresh-data.svg" alt=""></button>
+    <button type="button" id="refresh" class="icon-button" title="Refresh: scan the selected part or assembly again" aria-label="Refresh"><svg class="tb-icon" viewBox="0 0 24 24" fill="none"><path d="M19.5 10A7.5 7.5 0 0 0 6.2 6.8L4.5 8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 5V8.5H8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 14A7.5 7.5 0 0 0 17.8 17.2L19.5 15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.5 19V15.5H16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <label class="check" id="all-configurations-option" hidden title="List every configuration of this part, each exported separately"><input type="checkbox" id="all-configurations"> Every configuration</label>
     <span class="spacer"></span>
     <button type="button" id="open-batch" title="Export several documents in one run: open ones, or a folder of parts">Batch...</button>
     <button type="button" id="open-exports" title="Exports running and waiting (now and later), and how the last ones went">Exports...</button>
-    <button type="button" id="open-folder" class="icon-button" title="Open the export folder" aria-label="Open the export folder"><img src="icons/folder.svg" alt=""></button>
-    <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><img src="icons/settings.svg" alt=""></button>
+    <button type="button" id="open-folder" class="icon-button" title="Open the export folder" aria-label="Open the export folder"><svg class="tb-icon" viewBox="0 0 24 24" fill="none"><path d="M3.5 7.5V18.5C3.5 19.33 4.17 20 5 20H19C19.83 20 20.5 19.33 20.5 18.5V9.5C20.5 8.67 19.83 8 19 8H12L10 6H5C4.17 6 3.5 6.67 3.5 7.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><svg class="tb-icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </header>
   <div id="confirm" class="banner" hidden><span id="confirm-text"></span><button type="button" id="confirm-yes">Switch</button><button type="button" id="confirm-no">Cancel</button></div>
 
@@ -78,44 +79,69 @@
   </main>
 
   <section class="templates" aria-labelledby="export-title">
-    <div class="templates-head">
-      <h2 id="export-title">Export</h2>
-      <span id="preset-indicator" class="hint"></span>
-      <span class="spacer"></span>
-      <button type="button" id="reset" title="Restore the default file names and folder">Reset to defaults</button>
-    </div>
-    <div class="export-grid">
-      <label for="name-template" class="row-label">File names</label>
-      <div class="field-line">
-        <span>Parts</span>
-        <input id="name-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" aria-label="Part and assembly file names" title="Name for parts and assemblies. The extension is added.">
-        <label for="body-template">Bodies</label>
-        <input id="body-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for bodies exported on their own. The extension is added.">
-        <label for="drawing-template">Drawings</label>
-        <input id="drawing-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for drawings. The extension is added.">
-        <label for="flat-template">Flat patterns</label>
-        <input id="flat-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for flat-pattern files. The extension is added.">
-      </div>
-      <span></span>
-      <p id="template-help" class="hint template-help">Fields: <code>{name}</code> <code>{config}</code> <code>{qty}</code> <code>{material}</code> <code>{description}</code> <code>{rev}</code> <code>{date}</code> <code>{prop:Name}</code> (a drawing's come from its model); bodies and flat patterns also <code>{item}</code> <code>{thickness}</code> <code>{length}</code> <code>{width}</code>. A blank field drops the separator next to it.</p>
-
-      <label for="output-location" class="row-label">Save to</label>
-      <div class="field-line">
-        <select id="output-location">
-          <option value="document">The scanned document's folder</option>
-          <option value="custom">This folder</option>
+    <div class="export-rows">
+      <div class="field-line export-destination">
+        <h2 id="export-title" class="export-inline-title">Export</h2>
+        <span id="preset-indicator" class="hint preset-pill"></span>
+        <span class="export-sep" aria-hidden="true"></span>
+        <label for="output-location" class="inline-label">Save to</label>
+        <select id="output-location" aria-label="Export folder location">
+          <option value="document">Document folder</option>
+          <option value="custom">Custom folder</option>
         </select>
         <input id="output-folder" class="folder" spellcheck="false" autocomplete="off" placeholder="Click Browse to choose a folder" aria-label="Folder to export to">
         <button type="button" id="browse" title="Choose the folder to export to">Browse...</button>
-        <label for="subfolder">Subfolder</label>
+        <span class="export-sep" aria-hidden="true"></span>
+        <label for="subfolder" class="inline-label">Subfolder</label>
         <input id="subfolder" class="short" spellcheck="false" autocomplete="off" placeholder="(none)">
+        <span class="export-sep" aria-hidden="true"></span>
+        <label for="build-quantity" class="inline-label" title="Multiplies every quantity (table, {qty}, labels and report)">Build</label>
+        <input id="build-quantity" class="number" type="number" min="1" max="100000" step="1" value="1" title="Multiplies every quantity (table, {qty}, labels and report)" aria-label="Build quantity (multiplies every quantity)">
+        <span class="export-sep" aria-hidden="true"></span>
+        <button type="button" id="toggle-fields" class="quiet-button" aria-expanded="false" aria-controls="template-help" title="Show available file name fields (click any field to insert it)">Fields &#9662;</button>
+        <button type="button" id="reset" class="quiet-button" title="Restore the default file names and folder">Reset</button>
       </div>
 
-      <label for="build-quantity" class="row-label">Build</label>
-      <div class="field-line">
-        <input id="build-quantity" class="number" type="number" min="1" max="100000" step="1" value="1" aria-describedby="build-help">
-        <span id="build-help" class="hint">of this assembly: every quantity (the table, <code>{qty}</code>, labels and the report) is multiplied by it.</span>
+      <div class="export-names-line">
+        <label for="name-template" class="row-label">File names</label>
+        <div class="template-row">
+          <div class="template-chip">
+            <label for="name-template">Parts</label>
+            <input id="name-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" aria-label="Part and assembly file names" title="Name for parts and assemblies (extension is added)">
+          </div>
+          <div class="template-chip">
+            <label for="body-template">Bodies</label>
+            <input id="body-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for bodies exported on their own (extension is added)">
+          </div>
+          <div class="template-chip">
+            <label for="drawing-template">Drawings</label>
+            <input id="drawing-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for drawings (extension is added; fields come from the model)">
+          </div>
+          <div class="template-chip">
+            <label for="flat-template">Flats</label>
+            <input id="flat-template" class="template" spellcheck="false" autocomplete="off" aria-describedby="template-help" title="Name for flat-pattern files (extension is added)">
+          </div>
+        </div>
       </div>
+    </div>
+    <div id="template-help" class="template-help-drawer" hidden>
+      <span class="template-help-group">All:
+        <button type="button" class="field-pill" data-field="{name}">{name}</button>
+        <button type="button" class="field-pill" data-field="{config}">{config}</button>
+        <button type="button" class="field-pill" data-field="{qty}">{qty}</button>
+        <button type="button" class="field-pill" data-field="{material}">{material}</button>
+        <button type="button" class="field-pill" data-field="{description}">{description}</button>
+        <button type="button" class="field-pill" data-field="{rev}">{rev}</button>
+        <button type="button" class="field-pill" data-field="{date}">{date}</button>
+        <button type="button" class="field-pill" data-field="{prop:Name}">{prop:Name}</button>
+      </span>
+      <span class="template-help-group">Bodies &amp; Flats:
+        <button type="button" class="field-pill" data-field="{item}">{item}</button>
+        <button type="button" class="field-pill" data-field="{thickness}">{thickness}</button>
+        <button type="button" class="field-pill" data-field="{length}">{length}</button>
+        <button type="button" class="field-pill" data-field="{width}">{width}</button>
+      </span>
+      <span class="hint">Click a field to insert. Blank fields drop the adjacent separator.</span>
     </div>
   </section>
 
@@ -409,7 +435,8 @@
           </div>
           <div class="field-row"><label for="font-family">Font</label>
           <select id="font-family">
-            <option value="Segoe UI">Segoe UI (default)</option>
+            <option value="IBM Plex Sans">IBM Plex Sans (default)</option>
+            <option value="Segoe UI">Segoe UI</option>
             <option value="Arial">Arial</option>
             <option value="Bahnschrift">Bahnschrift</option>
             <option value="Calibri">Calibri</option>

@@ -1,0 +1,82 @@
+/* RRay Design System v3.1 — Architectural Soft Matte + Balanced Matte Lime */
+
+:root {
+  /* Typography */
+  --font-ui: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", "Consolas", monospace;
+
+  /* Machined Corner Radii */
+  --radius-card: 4px;
+  --radius-button: 3px;
+  --radius-input: 2px;
+  --radius-tile: 4px;
+}
+
+:root[data-theme="light"] {
+  /* Surfaces (Neutral Architectural Matte) */
+  --bg-chrome: #F3F4F2;
+  --bg-surface: #FFFFFF;
+  --bg-surface-hover: #F7F8F6;
+  --bg-input-recessed: #EAECE9;
+  --bg-table-header: #F6F7F5;
+
+  /* Borders */
+  --border-subtle: #DADCD8;
+  --border-strong: #C4C7C2;
+  --highlight-top: rgba(255, 255, 255, 0.90);
+
+  /* Typography */
+  --text-primary: #111210;
+  --text-secondary: #575B56;
+  --text-muted: #7A7E79;
+
+  /* Balanced Matte Lime Accents (Geometric Anchors Only in Light Mode) */
+  --accent-primary: #8EC03C;
+  --accent-primary-hover: #82B334;
+  --accent-on-primary: #111210;
+  --accent-ink: #111210;
+  --accent-indicator: #8EC03C;
+
+  /* Semantic Status (Telemetry Teal-Cyan) */
+  --status-connected: #0E9AA7;
+  --status-modified: #D97706;
+  --status-conflict: #DC2626;
+
+  /* Structural Profile Silhouette Fill */
+  --profile-steel: #6E7A8A;
+}
+
+:root[data-theme="dark"] {
+  /* Surfaces (Widened IPS-Safe Contrast Steps) */
+  --bg-chrome: #111210;
+  --bg-surface: #1A1C19;
+  --bg-surface-hover: #232622;
+  --bg-input-recessed: #0C0D0B;
+  --bg-table-header: #161815;
+
+  /* Borders */
+  --border-subtle: #2B2E29;
+  --border-strong: #3B3F39;
+  --highlight-top: rgba(255, 255, 255, 0.06);
+
+  /* Typography */
+  --text-primary: #F2F3F0;
+  --text-secondary: #929690;
+  --text-muted: #6B6F69;
+
+  /* Balanced Matte Lime Accents */
+  --accent-primary: #8EC03C;
+  --accent-primary-hover: #99CC44;
+  --accent-on-primary: #111210;
+  --accent-ink: #94C93E;
+  --accent-indicator: #8EC03C;
+  --accent-counter: #8EC03C;
+
+  /* Semantic Status (Telemetry Teal-Cyan) */
+  --status-connected: #22B8C6;
+  --status-modified: #F59E0B;
+  --status-conflict: #EF4444;
+
+  /* Structural Profile Silhouette Fill */
+  --profile-steel: #8B97A8;
+}

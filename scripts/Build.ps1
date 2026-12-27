@@ -47,7 +47,7 @@ $iconSource = Join-Path $root 'icons\window'
 $iconTarget = Join-Path $ui 'ui\icons'
 if (Test-Path -LiteralPath $iconTarget) { Remove-Item -LiteralPath $iconTarget -Recurse -Force }
 New-Item -ItemType Directory -Path $iconTarget -Force | Out-Null
-foreach ($name in 'settings', 'refresh-data', 'warning', 'all', 'sheet-metal', 'folder', 'part', 'assembly', 'body', 'drawing') {
+foreach ($name in 'rray-tile', 'settings', 'refresh-data', 'warning', 'all', 'sheet-metal', 'folder', 'part', 'assembly', 'body', 'drawing') {
     Copy-Item -LiteralPath (Join-Path $iconSource "$name.svg") -Destination $iconTarget -Force
 }
 $loading = [IO.File]::ReadAllText((Join-Path $iconSource 'loading.svg'))

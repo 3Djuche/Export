@@ -242,6 +242,30 @@ $("#reset").addEventListener("click", () => {
     update();
 });
 
+// Collapsible file-name field reference bar: clicking a field pill inserts it into the active template box.
+let lastTemplateInput = $("#name-template");
+for (const selector of ["#name-template", "#body-template", "#drawing-template", "#flat-template"])
+    $(selector).addEventListener("focus", event => { lastTemplateInput = event.target; });
+$("#toggle-fields")?.addEventListener("click", () => {
+    const drawer = $("#template-help");
+    const open = drawer.hidden;
+    drawer.hidden = !open;
+    $("#toggle-fields").setAttribute("aria-expanded", String(open));
+});
+for (const pill of $$(".field-pill")) {
+    pill.addEventListener("click", () => {
+        const field = pill.dataset.field;
+        const target = lastTemplateInput || $("#name-template");
+        if (!field || !target) return;
+        const start = target.selectionStart ?? target.value.length;
+        const end = target.selectionEnd ?? target.value.length;
+        target.value = target.value.slice(0, start) + field + target.value.slice(end);
+        target.focus();
+        try { target.setSelectionRange(start + field.length, start + field.length); } catch {}
+        target.dispatchEvent(new Event("input", {bubbles: true}));
+    });
+}
+
 // Puts every control in step with `settings`.
 function syncControls() {
     for (const box of $$("#defaults-body input, #defaults-drawings input"))

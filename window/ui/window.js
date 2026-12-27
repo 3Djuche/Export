@@ -72,6 +72,7 @@ function updateControls() {
         $("#status").textContent = checked.size === 0 ? "" : "The checked rows have no formats chosen. Choose some in the Formats column.";
     $("#name-template").classList.toggle("invalid", unknownFields(settings.NameTemplate, "model").length > 0);
     $("#body-template").classList.toggle("invalid", unknownFields(settings.BodyNameTemplate, "body").length > 0);
+    $("#drawing-template").classList.toggle("invalid", unknownFields(settings.DrawingNameTemplate, "model").length > 0);
     $("#flat-template").classList.toggle("invalid", unknownFields(settings.FlatNameTemplate, "flat").length > 0);
     const custom = settings.OutputLocation === "custom";
     $("#output-folder").disabled = !custom;

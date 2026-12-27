@@ -1,61 +1,67 @@
-/* SolidWorks-like: system font, light gray chrome, white panes, blue selection. The same look as Auto Cut List. */
+/* RRay Design System v3.1 — Architectural Soft Matte + Balanced Matte Lime */
 :root {
     color-scheme: light;
-    --font: "Segoe UI", system-ui, -apple-system, sans-serif;
-    --mono: Consolas, "Cascadia Mono", monospace;
-    --chrome: #f0f0f0;
-    --chrome-edge: #d6d6d6;
-    --pane: #ffffff;
-    --pane-alt: #f7f7f7;
-    --border: #c9c9c9;
-    --control: #ffffff;
-    --control-top: #fdfdfd;
-    --control-bottom: #ebebeb;
-    --control-border: #adadad;
-    --ink: #1b1b1b;
-    --muted: #606060;
-    --accent: #1f6fb5;
-    --accent-ink: #ffffff;
-    --accent-edge: #195d99;
-    --hover: #e5f1fb;
-    --hover-edge: #7eb4ea;
-    --selected: #cce4f7;
-    --selected-edge: #3c8cd7;
-    --changed: #0b5394;
-    --error: #c42b1c;
-    --warning: #9a5b00;
-    --warning-bg: #fff4ce;
-    --thumbnail: #e9edf2;
-    --legend: #dfe8f1;
-    --legend-edge: #9db5cc;
+    --font: var(--font-ui, "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    --mono: var(--font-mono, "IBM Plex Mono", "Consolas", monospace);
+    --chrome: #F3F4F2;
+    --chrome-edge: #DADCD8;
+    --pane: #FFFFFF;
+    --pane-alt: #F6F7F5;
+    --border: #DADCD8;
+    --control: #FFFFFF;
+    --control-top: #FFFFFF;
+    --control-bottom: #F3F4F2;
+    --control-border: #C4C7C2;
+    --ink: #111210;
+    --muted: #575B56;
+    --accent: #8EC03C;
+    --accent-ink: #111210;
+    --accent-edge: #82B334;
+    --accent-text: #111210;
+    --hover: #F7F8F6;
+    --hover-edge: #C4C7C2;
+    --selected: rgba(142, 192, 60, 0.14);
+    --selected-edge: #8EC03C;
+    --changed: #0E9AA7;
+    --status-connected: #0E9AA7;
+    --error: #DC2626;
+    --warning: #D97706;
+    --warning-bg: rgba(217, 119, 6, 0.10);
+    --thumbnail: #EAECE9;
+    --legend: #F3F4F2;
+    --legend-edge: #C4C7C2;
+    --highlight-top: rgba(255, 255, 255, 0.90);
 }
 :root.dark {
     color-scheme: dark;
-    --chrome: #2b2b2b;
-    --chrome-edge: #3c3c3c;
-    --pane: #1f1f1f;
-    --pane-alt: #262626;
-    --border: #434343;
-    --control: #2d2d2d;
-    --control-top: #383838;
-    --control-bottom: #2f2f2f;
-    --control-border: #555555;
-    --ink: #ececec;
-    --muted: #a8a8a8;
-    --accent: #3d8fd9;
-    --accent-ink: #ffffff;
-    --accent-edge: #2f7cc2;
-    --hover: #2f3b47;
-    --hover-edge: #4f86bd;
-    --selected: #24405c;
-    --selected-edge: #4f9be0;
-    --changed: #8cc4ff;
-    --error: #ff8c80;
-    --warning: #f2c46d;
-    --warning-bg: #3a3220;
-    --thumbnail: #2a2f36;
-    --legend: #2c3a48;
-    --legend-edge: #4a5f75;
+    --chrome: #111210;
+    --chrome-edge: #2B2E29;
+    --pane: #1A1C19;
+    --pane-alt: #161815;
+    --border: #2B2E29;
+    --control: #0C0D0B;
+    --control-top: #232622;
+    --control-bottom: #1A1C19;
+    --control-border: #3B3F39;
+    --ink: #F2F3F0;
+    --muted: #929690;
+    --accent: #8EC03C;
+    --accent-ink: #111210;
+    --accent-edge: #99CC44;
+    --accent-text: #94C93E;
+    --hover: #232622;
+    --hover-edge: #3B3F39;
+    --selected: rgba(142, 192, 60, 0.16);
+    --selected-edge: #8EC03C;
+    --changed: #22B8C6;
+    --status-connected: #22B8C6;
+    --error: #EF4444;
+    --warning: #F59E0B;
+    --warning-bg: rgba(245, 158, 11, 0.14);
+    --thumbnail: #0C0D0B;
+    --legend: #1A1C19;
+    --legend-edge: #3B3F39;
+    --highlight-top: rgba(255, 255, 255, 0.06);
 }
 
 /* Off-white: the light theme with warm, softer whites. */
@@ -112,15 +118,16 @@ code { font-family: var(--mono); }
 
 /* Controls */
 button, select, input:not([type=checkbox]):not([type=radio]) {
-    font: inherit; color: var(--ink); height: 24px; border: 1px solid var(--control-border); border-radius: 3px;
+    font: inherit; color: var(--ink); height: 24px; border: 1px solid var(--control-border); border-radius: var(--radius-button, 3px);
 }
+select, input:not([type=checkbox]):not([type=radio]) { border-radius: var(--radius-input, 2px); }
 button {
     padding: 0 10px; white-space: nowrap; cursor: default;
-    background: linear-gradient(var(--control-top), var(--control-bottom));
+    background: var(--pane); box-shadow: inset 0 1px 0 var(--highlight-top);
 }
 button:hover:not(:disabled) { background: var(--hover); border-color: var(--hover-edge); }
 button:disabled { opacity: .5; }
-button.primary { background: var(--accent); border-color: var(--accent-edge); color: var(--accent-ink); font-weight: 600; min-width: 96px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; min-width: 96px; box-shadow: none; }
 button.primary:hover:not(:disabled) { background: var(--accent-edge); border-color: var(--accent-edge); }
 select, input:not([type=checkbox]):not([type=radio]) { background: var(--control); padding: 0 6px; min-width: 0; }
 select[size] { height: auto; padding: 2px; }
@@ -132,12 +139,11 @@ label.check { display: inline-flex; align-items: center; gap: 6px; white-space: 
 .app, .page { display: flex; flex-direction: column; height: 100vh; }
 .toolbar {
     display: flex; align-items: center; gap: 6px; padding: 6px 8px; min-height: 36px;
-    background: linear-gradient(#fafafa, #ececec); border-bottom: 1px solid var(--chrome-edge);
+    background: var(--chrome); border-bottom: 1px solid var(--chrome-edge);
 }
-:root.dark .toolbar { background: linear-gradient(#333, #2b2b2b); }
-:root.offwhite .toolbar { background: linear-gradient(#f1eee6, #e4e0d6); }
-:root.gray .toolbar { background: linear-gradient(#55595e, #4a4d52); }
-.toolbar #document-select { width: 300px; max-width: 40vw; }
+.brand-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; margin-right: 4px; }
+.brand-mark { width: 20px; height: 20px; border-radius: var(--radius-tile, 4px); display: block; flex-shrink: 0; }
+.toolbar #document-select { width: 280px; max-width: 36vw; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .banner {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 8px 0; padding: 5px 8px;
     background: var(--warning-bg); border: 1px solid var(--warning); border-radius: 3px;
@@ -150,15 +156,15 @@ label.check { display: inline-flex; align-items: center; gap: 6px; white-space: 
 .segmented button { border-radius: 0; margin-left: -1px; }
 .segmented button:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
 .segmented button:last-child { border-radius: 0 3px 3px 0; }
-.segmented button[aria-pressed=true] { background: var(--selected); border-color: var(--selected-edge); position: relative; z-index: 1; }
-.segmented .count { color: var(--muted); margin-left: 4px; }
+.segmented button[aria-pressed=true] { background: var(--pane); color: var(--accent-text); border-color: var(--border); border-bottom: 2px solid var(--accent); font-weight: 600; position: relative; z-index: 1; }
+.segmented .count { color: var(--muted); margin-left: 4px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
 .workspace {
     flex: 1; min-height: 0; display: grid; gap: 8px; padding: 0 8px;
     grid-template-columns: minmax(0, 1fr) 280px;
 }
 .table-pane, .details, .templates {
-    background: var(--pane); border: 1px solid var(--border); border-radius: 3px; min-height: 0;
+    background: var(--pane); border: 1px solid var(--border); border-radius: var(--radius-card, 4px); min-height: 0;
 }
 .table-pane { display: flex; flex-direction: column; }
 .table-scroll { flex: 1; min-height: 0; overflow: auto; }
@@ -170,7 +176,7 @@ table.grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
     background: var(--pane-alt); border-bottom: 1px solid var(--border); white-space: nowrap;
 }
 .grid td { padding: 4px 6px; border-bottom: 1px solid var(--chrome-edge); vertical-align: top; overflow-wrap: anywhere; }
-.grid .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.grid .numeric { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .col-select { width: 30px; }
 .col-position { width: 56px; }
 .col-item { width: 22%; }
@@ -217,8 +223,18 @@ table.grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .note.warning { color: var(--ink); background: var(--warning-bg); border: 1px solid var(--warning); }
 
 /* Templates */
-.templates { margin: 8px 8px 0; padding: 6px 8px 8px; }
-.templates-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.templates { margin: 6px 8px 0; padding: 6px 10px 7px; }
+.export-rows { display: grid; gap: 6px; }
+.export-inline-title { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+.preset-pill { font-size: 11px; white-space: nowrap; }
+.preset-pill:empty { display: none; }
+.quiet-button {
+    height: 24px; padding: 0 7px; font-size: 11.5px; color: var(--muted);
+    background: transparent; border-color: transparent; white-space: nowrap; flex-shrink: 0;
+}
+.quiet-button:hover:not(:disabled), .quiet-button[aria-expanded="true"] {
+    color: var(--ink); background: var(--pane-alt); border-color: var(--border);
+}
 
 /* Weldment shapes */
 .segmented.sub button { height: 22px; font-size: 11px; }
@@ -285,22 +301,17 @@ table.reference { table-layout: auto; }
 }
 
 /* Toolbar buttons shown as an icon only; the name is in the tooltip and aria-label. */
-button.icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; min-width: 0; }
-button.icon-button img { width: 18px; height: 18px; display: block; }
+button.icon-button { display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; min-width: 0; color: var(--ink); }
+button.icon-button img, button.icon-button svg.tb-icon { width: 16px; height: 16px; display: block; }
 
 /* While SolidWorks works on a request, the pointer shows the loading icon (the arrow-and-spinner if it can't load). */
 :root.busy, :root.busy * { cursor: url("icons/loading-cursor.svg") 16 16, progress !important; }
 
 #stop-waiting { margin-top: 4px; }
 
-/* Cut-list category icons on the filter buttons and Type tags; white on the dark themes. */
+/* Tier 2 CAD icons are borderless flat geometric planes that are theme-invariant across Light and Dark Mode. */
 .category-icon { width: 14px; height: 14px; vertical-align: -3px; margin-right: 5px; }
 .tag .category-icon { width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; }
-/* The icons fill their squares differently: the sheet-metal strips leave a lot of margin and the weldment
-   fills its square edge to edge, so they're scaled to look the same size (without moving the text). */
-.category-icon.icon-sheet { transform: scale(1.25); }
-.category-icon.icon-weldment { transform: scale(0.85); }
-:root.dark .category-icon:not(.colored) { filter: brightness(0) invert(0.86); }
 /* The shape filters can outgrow the window, so they wrap onto more lines. */
 #shape-filters { flex-wrap: wrap; row-gap: 4px; }
 
@@ -331,17 +342,50 @@ button.icon-button img { width: 18px; height: 18px; display: block; }
 .file-list li .result { font-family: var(--font); }
 #details-flats table { width: 100%; }
 
-.export-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 10px; }
-.row-label { color: var(--muted); white-space: nowrap; }
-.field-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.field-line .template { flex: 1; min-width: 120px; font-family: var(--mono); }
-.field-line .folder { flex: 1; min-width: 160px; font-family: var(--mono); }
-.field-line .short { width: 120px; font-family: var(--mono); }
+.export-names-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.row-label { color: var(--muted); white-space: nowrap; font-size: 11.5px; }
+.inline-label { color: var(--muted); white-space: nowrap; font-size: 11.5px; }
+.field-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.field-line .folder { flex: 1; min-width: 140px; font-family: var(--mono); }
+.field-line .short { width: 100px; font-family: var(--mono); }
 .field-line input.invalid { border-color: var(--error); }
-.template-help { margin: 0; font-size: 11px; }
+.export-sep { width: 1px; height: 16px; background: var(--chrome-edge); margin: 0 2px; flex-shrink: 0; }
+
+/* Joined label+input chips for the 4 file name templates */
+.template-row { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; min-width: 0; }
+.template-chip {
+    display: flex; align-items: center; min-width: 0;
+    background: var(--pane); border: 1px solid var(--border); border-radius: 3px; overflow: hidden;
+}
+.template-chip:focus-within { border-color: var(--selected-edge); }
+.template-chip:has(> input.invalid) { border-color: var(--error); }
+.template-chip label {
+    padding: 0 7px; height: 24px; line-height: 24px; font-size: 11px; color: var(--muted);
+    background: var(--pane-alt); border-right: 1px solid var(--chrome-edge);
+    white-space: nowrap; user-select: none; flex-shrink: 0;
+}
+.template-chip input.template {
+    flex: 1; min-width: 0; width: 0; border: 0; border-radius: 0; background: transparent;
+    padding: 0 6px; height: 24px; font-family: var(--mono); font-size: 12px; outline: none;
+}
+
+/* Collapsible clickable field-token helper drawer */
+.template-help-drawer {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+    margin-top: 6px; padding: 5px 8px; border-radius: 3px;
+    background: var(--pane-alt); border: 1px solid var(--chrome-edge); font-size: 11px;
+}
+.template-help-drawer[hidden] { display: none; }
+.template-help-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; color: var(--muted); }
+.field-pill {
+    height: 20px; padding: 0 5px; font-family: var(--mono); font-size: 11px; line-height: 18px;
+    color: var(--ink); background: var(--pane); border: 1px solid var(--border); border-radius: 3px;
+    cursor: pointer;
+}
+.field-pill:hover { background: var(--selected); border-color: var(--selected-edge); }
+
 .chips { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .chips label.check { min-height: 22px; }
-.templates-head #preset-indicator { margin-left: 8px; }
 
 progress#progress { width: 100%; height: 8px; margin-top: 4px; accent-color: var(--accent); }
 
@@ -349,6 +393,8 @@ progress#progress { width: 100%; height: 8px; margin-top: 4px; accent-color: var
     .col-config { width: 90px; }
     .col-notes { width: 90px; }
     .field-line { flex-wrap: wrap; }
+    .export-sep { display: none; }
+    .template-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* Formats: a button per row, opening a checklist. */
@@ -413,7 +459,7 @@ table.grid.format-defaults { table-layout: auto; }
 .format-grid-name { white-space: nowrap; }
 
 /* Build quantity */
-.field-line input.number { flex: 0 0 80px; }
+.field-line input.number { flex: 0 0 60px; width: 60px; text-align: center; }
 
 /* Settings: 3D format options and folder names, label beside its control */
 .format-options, .folder-names { display: grid; grid-template-columns: minmax(140px, max-content) minmax(160px, 260px); gap: 6px 12px; align-items: center; margin: 4px 0 8px; }

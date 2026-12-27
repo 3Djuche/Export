@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <rect x="0.5" y="0.5" width="31" height="31" rx="4" fill="#111210" stroke="#2B2E29" stroke-width="1"/>
+  <g>
+    <!-- Integrated Balanced Matte Lime diagonal ray -->
+    <polygon points="15.3,16.8 18.0,16.8 22.8,24.0 20.1,24.0" fill="#8EC03C"/>
+    <!-- Overhanging horizontal top datum bar -->
+    <rect x="8.5" y="8.0" width="15.0" height="2.3" fill="#F2F3F0"/>
+    <!-- Vertical stem -->
+    <rect x="11.0" y="9.2" width="2.3" height="14.8" fill="#F2F3F0"/>
+    <!-- Smooth geometric curved bowl -->
+    <path d="M20.2 9.2V10.8C20.2 14.61 17.11 17.7 13.3 17.7H12.15" stroke="#F2F3F0" stroke-width="2.3" stroke-linecap="butt" stroke-linejoin="miter"/>
+  </g>
+</svg>
