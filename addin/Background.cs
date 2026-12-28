@@ -115,6 +115,10 @@ namespace RRay.Export
             public Dictionary<string, List<string>> DirectSources { get; set; }
             // Flat-pattern fixed body map from the foreground scan so Direct Mode never calls AccessSelections on weldments during export.
             public Dictionary<string, string> DirectFixedBodies { get; set; }
+            // Optional RRay PDM headless overrides: external {pdm:*} metadata, pre-resolved DrawingMap, and laser release gate.
+            public Dictionary<string, string> PdmMetadata { get; set; }
+            public Dictionary<string, List<string>> DrawingMap { get; set; }
+            public bool FailOnLaserCheck { get; set; }
         }
 
         private static bool CanUseDirectMode(BackgroundJob job)
@@ -170,6 +174,8 @@ namespace RRay.Export
             current.Document = null;
             current.DocumentTitle = job.Title ?? Path.GetFileName(job.Document ?? "");
             current.DirectSources = job.DirectSources;
+            current.ExternalMetadata = job.PdmMetadata;
+            current.DrawingMap = job.DrawingMap;
             current.Rows.Clear();
             current.Drawings.Clear();
             if (job.DirectRows != null)
@@ -444,6 +450,7 @@ namespace RRay.Export
             var shardSettings = settings.Clean();
             shardSettings.BackgroundWorkers = 1;
             shardSettings.ExportReport = false;
+            shardSettings.ExportManifest = false;
             shardSettings.ExportZip = false;
             shardSettings.CombinePdf = false;
             shardSettings.OpenFolder = false;
@@ -592,7 +599,7 @@ namespace RRay.Export
 
                 var summarySession = new Session { DocumentTitle = job.Title ?? Path.GetFileName(job.Document ?? "") };
                 foreach (var w in warnings) summarySession.Warnings.Add(w);
-                var answer = Summarize(summarySession, results, settings, job.Report, clock.Elapsed.TotalSeconds);
+                var answer = Summarize(summarySession, results, settings, job.Report, clock.Elapsed.TotalSeconds, job.Build);
                 string finalJson = serializer.Serialize(answer);
                 if (summarySession.Warnings.Count > 0 && finalJson.EndsWith("}"))
                     finalJson = finalJson.Substring(0, finalJson.Length - 1) + ",\"warning\":" + serializer.Serialize(String.Join(" ", summarySession.Warnings)) + "}";
@@ -612,11 +619,32 @@ namespace RRay.Export
         // In the add-in
         // ---------------------------------------------------------------------------------------------------------
 
-        // The job for the window's export request. The background SolidWorks reads the files as saved, so the
-        // document and the parts it exports are saved first if they've changed; `notes` says what was saved, or why
-        // a change isn't in the export.
-        private BackgroundJob MakeJob(Session current, Request message, ExportSettings settings, List<string> notes)
+        // Effective save policy for modified writable documents before a background export:
+        // explicit "save" or "skip" overrides Settings; otherwise AutoSaveBeforeExport saves and default asks.
+        internal static string EffectiveSavePolicy(string requestedPolicy, bool autoSaveSetting)
         {
+            if (String.Equals(requestedPolicy, "save", StringComparison.OrdinalIgnoreCase)) return "save";
+            if (String.Equals(requestedPolicy, "skip", StringComparison.OrdinalIgnoreCase)) return "skip";
+            return autoSaveSetting ? "save" : "ask";
+        }
+
+        // Plain-language confirmation prompt listing modified documents before a background export.
+        internal static string FormatDirtyPrompt(IList<string> titles)
+        {
+            var list = (titles ?? new List<string>()).Where(t => !String.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (list.Count == 0) return "";
+            if (list.Count == 1)
+                return list[0] + " has unsaved changes. Background exports read what's saved on disk.";
+            string preview = String.Join(", ", list.Take(3)) + (list.Count > 3 ? ", ..." : "");
+            return list.Count + " documents have unsaved changes (" + preview + "). Background exports read what's saved on disk.";
+        }
+
+        // The job for the window's export request. The background SolidWorks reads the files as saved; modified
+        // writable documents ask for confirmation unless SavePolicy or AutoSaveBeforeExport says to save or skip.
+        // Returns null (with dirtyTitles populated) when confirmation is needed before saving.
+        private BackgroundJob MakeJob(Session current, Request message, ExportSettings settings, List<string> notes, out List<string> dirtyTitles)
+        {
+            dirtyTitles = null;
             var outputs = message.Outputs ?? new Output[0];
             if (outputs.Length == 0) throw new InvalidOperationException("Nothing to export. Check some rows and choose a format.");
             if (current.Document == null || !IsOpen(current.Document))
@@ -634,7 +662,7 @@ namespace RRay.Export
                     models.Add(row.Model);
             }
             if (!models.Any(model => ReferenceEquals(model, current.Document))) models.Add(current.Document);
-            var saved = new List<string>();
+            var dirtyModels = new List<KeyValuePair<IModelDoc2, string>>();
             foreach (var model in models)
             {
                 string title;
@@ -653,16 +681,40 @@ namespace RRay.Export
                     notes.Add(title + " is open read-only, so its unsaved changes aren't in the export.");
                     continue;
                 }
-                int errors = 0, warnings = 0;
-                bool ok;
-                try { ok = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings); }
-                catch (Exception error) { throw new InvalidOperationException("SolidWorks couldn't save " + title + " (" + error.Message + "). Save it yourself, then export."); }
-                if (!ok) throw new InvalidOperationException("SolidWorks couldn't save " + title + " (error " + errors + "). Save it yourself, then export.");
-                ExportLog.Note("Saved " + title + " for the background export.");
-                saved.Add(title);
+                dirtyModels.Add(new KeyValuePair<IModelDoc2, string>(model, title));
             }
-            if (saved.Count > 0)
-                notes.Insert(0, "Saved " + (saved.Count == 1 ? saved[0] : saved.Count + " documents (" + String.Join(", ", saved.Take(3)) + (saved.Count > 3 ? ", ..." : "") + ")") + ".");
+            if (dirtyModels.Count > 0)
+            {
+                string policy = EffectiveSavePolicy(message.SavePolicy, settings.AutoSaveBeforeExport);
+                if (policy == "ask")
+                {
+                    dirtyTitles = dirtyModels.Select(pair => pair.Value).ToList();
+                    return null;
+                }
+                if (policy == "save")
+                {
+                    var saved = new List<string>();
+                    foreach (var pair in dirtyModels)
+                    {
+                        int errors = 0, warnings = 0;
+                        bool ok;
+                        try { ok = pair.Key.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings); }
+                        catch (Exception error) { throw new InvalidOperationException("SolidWorks couldn't save " + pair.Value + " (" + error.Message + "). Save it yourself, then export."); }
+                        if (!ok) throw new InvalidOperationException("SolidWorks couldn't save " + pair.Value + " (error " + errors + "). Save it yourself, then export.");
+                        ExportLog.Note("Saved " + pair.Value + " for the background export.");
+                        saved.Add(pair.Value);
+                    }
+                    if (saved.Count > 0)
+                        notes.Insert(0, "Saved " + (saved.Count == 1 ? saved[0] : saved.Count + " documents (" + String.Join(", ", saved.Take(3)) + (saved.Count > 3 ? ", ..." : "") + ")") + ".");
+                }
+                else
+                {
+                    var titles = dirtyModels.Select(pair => pair.Value).ToList();
+                    notes.Insert(0, titles.Count == 1
+                        ? titles[0] + " wasn't saved, so the background export uses what's on disk."
+                        : titles.Count + " documents weren't saved (" + String.Join(", ", titles.Take(3)) + (titles.Count > 3 ? ", ..." : "") + "), so the background export uses what's on disk.");
+                }
+            }
 
             Func<Row, DirectRow> toDirectRow = r => new DirectRow {
                 Key = r.Key, Path = r.Path, Title = r.Title, Name = r.Name,
@@ -896,7 +948,7 @@ namespace RRay.Export
                 {
                     over.Set();
                     ExportLog.FlushAndClose();
-                    var skippedAnswer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds);
+                    var skippedAnswer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds, job.Build);
                     return Serializer().Serialize(skippedAnswer);
                 }
             }
@@ -973,7 +1025,7 @@ namespace RRay.Export
                         if (++starts > 2 + outputs.Length / CheckMemoryEveryParts * 2 + 4)
                             throw new InvalidOperationException("SolidWorks had to be started again too many times.");
                         status(starts == 1 ? "Starting SolidWorks in the background..." : "Starting SolidWorks again in the background, to carry on...");
-                        solidWorks = backgroundSolidWorks = StartSolidWorks(job.SolidWorks);
+                        solidWorks = backgroundSolidWorks = StartSolidWorks(job.SolidWorks, settings.KeepPdmAddIn);
                         backgroundParts = 0;
                         scanned = false;
                         // A moment to settle: a fresh SolidWorks once refused its first call ("the interface is unknown").
@@ -1157,6 +1209,7 @@ namespace RRay.Export
                     current.LastResults = null;
                     var partSettings = settings.Clean();
                     partSettings.ExportReport = false;
+                    partSettings.ExportManifest = false;
                     partSettings.ExportZip = false;
                     partSettings.CombinePdf = false;   // once, over every file, at the end
                     partSettings.OpenFolder = false;
@@ -1248,7 +1301,7 @@ namespace RRay.Export
             // The report and zip, and the answer, over every file.
             current.Warnings.Clear();
             if (stopped != null) current.Warnings.Add(stopped);
-            var answer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds);
+            var answer = Summarize(current, results, settings, job.Report, clock.Elapsed.TotalSeconds, job.Build);
             string json = Serializer().Serialize(answer);
             // Any warning goes last, so the answer still starts with its type.
             if (current.Warnings.Count > 0 && json.EndsWith("}"))
@@ -1306,6 +1359,8 @@ namespace RRay.Export
         // Opens the job's document in the background SolidWorks, in its configuration, and scans it.
         private void OpenAndScan(Session current, BackgroundJob job, ExportSettings settings)
         {
+            current.ExternalMetadata = job.PdmMetadata;
+            current.DrawingMap = job.DrawingMap;
             backgroundScannedAt = DateTime.UtcNow;
             int errors = 0, warnings = 0;
             int type = job.Document.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? (int)swDocumentTypes_e.swDocASSEMBLY : (int)swDocumentTypes_e.swDocPART;
@@ -1337,7 +1392,42 @@ namespace RRay.Export
 
         private IntPtr backgroundJobObject;
 
-        private Process StartSolidWorks(string executable)
+        private static readonly string[] StartupBlockerKeywords = {
+            "SolidNetWork", "License", "Activation", "3DEXPERIENCE", "Sign In", "Log In"
+        };
+
+        // Classifies a window title shown during background SolidWorks startup as a license/sign-in blocker (or null).
+        internal static string ClassifyStartupDialog(string title)
+        {
+            if (String.IsNullOrWhiteSpace(title)) return null;
+            string clean = title.Trim();
+            if (StartupBlockerKeywords.Any(kw => clean.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0))
+                return "Background SolidWorks stopped on a license or sign-in dialog (\"" + clean + "\"). " +
+                    "Check your SolidWorks license seat availability, or turn on 'Export in my SolidWorks' in Settings.";
+            return null;
+        }
+
+        private static string FindStartupBlockerDialog(int pid)
+        {
+            string found = null;
+            try
+            {
+                EnumWindows((window, unused) => {
+                    int owner;
+                    GetWindowThreadProcessId(window, out owner);
+                    if (owner != pid) return true;
+                    var title = new StringBuilder(256);
+                    GetWindowText(window, title, title.Capacity);
+                    string blocker = ClassifyStartupDialog(title.ToString());
+                    if (blocker != null) { found = blocker; return false; }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch (Exception) { }
+            return found;
+        }
+
+        private Process StartSolidWorks(string executable, bool keepPdm = false)
         {
             executable = SolidWorksProgram(executable);
             if (String.IsNullOrEmpty(executable) || !File.Exists(executable))
@@ -1362,6 +1452,11 @@ namespace RRay.Export
                 while (solidWorks == null)
                 {
                     if (process.HasExited) throw new InvalidOperationException("SolidWorks closed while starting (exit code " + process.ExitCode + ").");
+                    if (started.Elapsed > TimeSpan.FromSeconds(15))
+                    {
+                        string blocker = FindStartupBlockerDialog(process.Id);
+                        if (blocker != null) throw new InvalidOperationException(blocker);
+                    }
                     if (started.Elapsed > TimeSpan.FromMinutes(5)) { throw new InvalidOperationException("SolidWorks didn't start within 5 minutes."); }
                     Thread.Sleep(100);
                     solidWorks = FromRunningObjects(process.Id);
@@ -1373,6 +1468,11 @@ namespace RRay.Export
                 // SolidWorks says when it has finished starting (add-ins loaded); older versions don't, so it's given a moment.
                 while (started.Elapsed < TimeSpan.FromMinutes(5))
                 {
+                    if (started.Elapsed > TimeSpan.FromSeconds(20))
+                    {
+                        string blocker = FindStartupBlockerDialog(process.Id);
+                        if (blocker != null) throw new InvalidOperationException(blocker);
+                    }
                     var done = LateGet(solidWorks, "StartupProcessCompleted");
                     if (!(done is bool) || (bool)done) break;
                     Thread.Sleep(250);
@@ -1408,12 +1508,12 @@ namespace RRay.Export
             if (!String.IsNullOrEmpty(backgroundPipeName))
             {
                 ExportLog.Note("  SolidWorks started (process " + process.Id + ") in " + Duration(started.Elapsed.TotalSeconds) + " [in-process worker connected]");
-                SendSimplePipeCommand(backgroundPipeName, "unload_addins");
+                SendSimplePipeCommand(backgroundPipeName, keepPdm ? "unload_addins_keep_pdm" : "unload_addins");
             }
             else
             {
                 ExportLog.Note("  SolidWorks started (process " + process.Id + ") in " + Duration(started.Elapsed.TotalSeconds) + " [out-of-process COM]");
-                UnloadNonEssentialAddIns(solidWorks);
+                UnloadNonEssentialAddIns(solidWorks, keepPdm);
             }
             return process;
         }

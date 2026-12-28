@@ -105,6 +105,10 @@ namespace RRay.Export
                 { "BendSplitDirection", settings.BendSplitDirection }, { "BendDownLayer", settings.BendDownLayer },
                 { "BendDownColor", settings.BendDownColor }, { "BendDownLinetype", settings.BendDownLinetype },
                 { "LabelCombined", settings.LabelCombined }, { "PlateFlats", settings.PlateFlats },
+                { "PdfWatermark", settings.PdfWatermark },
+                { "PdfWatermarkText", settings.PdfWatermark ? (settings.PdfWatermarkText ?? "") : "" },
+                { "PdfWatermarkDate", settings.PdfWatermark && (settings.PdfWatermarkText ?? "").IndexOf("{date}", StringComparison.OrdinalIgnoreCase) >= 0
+                    ? DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "" },
                 { "FormatOptions", settings.FormatOptions == null ? new SortedDictionary<string, int>()
                     : new SortedDictionary<string, int>(settings.FormatOptions, StringComparer.Ordinal) },
                 { "Build", build }

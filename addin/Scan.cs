@@ -107,7 +107,9 @@ namespace RRay.Export
             else rows = ScanPart(current, document, settings);
             foreach (var row in rows) current.Rows[row.Key] = row;
             if (current.ScanProgress != null) current.ScanProgress("Read " + Plural(rows.Count, "row") + "; looking for their drawings...");
-            var drawings = FindDrawings(rows, settings.FindOtherDrawings);
+            var drawings = current.DrawingMap != null && current.DrawingMap.Count > 0
+                ? DrawingsFromMap(rows, current.DrawingMap)
+                : FindDrawings(rows, settings.FindOtherDrawings, settings.DrawingFolders, settings.DrawingSubfolders);
             foreach (var drawing in drawings) current.Drawings[drawing.Key] = drawing;
 
             int parts = rows.Count(row => row.Kind == "part"), assemblies = rows.Count(row => row.Kind == "assembly");

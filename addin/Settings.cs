@@ -43,6 +43,10 @@ namespace RRay.Export
             public string DrawingFormats { get; set; }
             // Also look through the other drawings in each model's folder (slower), not just the one with its name.
             public bool FindOtherDrawings { get; set; }
+            // Additional folders to search for drawings (absolute paths, or relative to each model's folder like "..\Drawings").
+            public List<string> DrawingFolders { get; set; }
+            // Also search subfolders under configured DrawingFolders.
+            public bool DrawingSubfolders { get; set; }
             // "document" (next to the scanned document) or "custom" (OutputFolder).
             public string OutputLocation { get; set; }
             public string OutputFolder { get; set; }
@@ -89,8 +93,9 @@ namespace RRay.Export
             public string BendDownLayer { get; set; }
             public int BendDownColor { get; set; }
             public string BendDownLinetype { get; set; }
-            // After exporting: a CSV report of what was written, and a zip of the files.
+            // After exporting: a CSV report of what was written, a JSON manifest (for PDM/CAM/ERP), and a zip of the files.
             public bool ExportReport { get; set; }
+            public bool ExportManifest { get; set; }
             public bool ExportZip { get; set; }
             // Format export options chosen in Settings (see FormatOptions.cs), by key; a missing key means SolidWorks' own.
             public Dictionary<string, int> FormatOptions { get; set; }
@@ -101,14 +106,23 @@ namespace RRay.Export
             public bool KeepOnTop { get; set; }
             // Export in the user's own SolidWorks instead of one of its own in the background (off: the background).
             public bool ExportInMySolidWorks { get; set; }
-            // Number of concurrent background SolidWorks instances for large jobs (1-4; default 2).
+            // Save modified writable documents automatically before background export without asking (off: ask first).
+            public bool AutoSaveBeforeExport { get; set; }
+            // Keep SOLIDWORKS PDM add-in loaded inside background workers (needed when exporting vault-managed files).
+            public bool KeepPdmAddIn { get; set; }
+            // Number of concurrent background SolidWorks instances for large jobs (1-4; default 1).
             public int BackgroundWorkers { get; set; }
+            // Optional read-only shared folder of team preset *.json files (merged with local presets).
+            public string TeamPresetsFolder { get; set; }
             // Leave files that would come out the same: still there, and nothing they're made from saved since (ExportRecord.cs).
             public bool SkipUnchanged { get; set; }
             // Check each flat-pattern DXF for what would cut wrong (DxfCheck.cs).
             public bool CheckDxf { get; set; }
             // One PDF of the drawings' PDFs too, in the window's order (PdfCombine.cs).
             public bool CombinePdf { get; set; }
+            // Stamp a diagonal watermark across exported drawing PDFs (supports {rev}, {date}, {name}, {config}, {prop:...}).
+            public bool PdfWatermark { get; set; }
+            public string PdfWatermarkText { get; set; }
             // A Windows notification when a background export finishes (Notify.cs).
             public bool NotifyWhenDone { get; set; }
             public string Theme { get; set; }
@@ -127,6 +141,7 @@ namespace RRay.Export
                     AssemblyFormats = "step", PartFormats = "step", SheetFormats = "step,dxf", BodyFormats = "dxf",
                     NameTemplate = "{name}", FlatNameTemplate = "{name}_{item}",
                     BodyNameTemplate = "{name}_{item}", DrawingNameTemplate = "{name}", DrawingFormats = "pdf", FindOtherDrawings = false,
+                    DrawingFolders = new List<string>(), DrawingSubfolders = false,
                     OutputLocation = "document", OutputFolder = "", Subfolder = "Exports", FolderPerFormat = true,
                     FlatGrouping = "none", Conflict = "replace", StepAP = 214, FastStep = false, UseExportCache = true, DirectDxf = true, DxfVersion = "R2000",
                     FlatOptions = FlatGeometry | FlatBendLines, UncheckToolbox = true, UncheckExcluded = true,
@@ -135,7 +150,9 @@ namespace RRay.Export
                     LabelCombined = true, BendStyling = true, BendLayer = "BEND", BendColor = 1, BendLinetype = "CONTINUOUS", BendLineweight = 25,
                     BendNotes = false, BendNoteHeight = 3, BendNoteFormat = "{direction} {angle}° R{radius}",
                     BendSplitDirection = false, BendDownLayer = "BEND_DOWN", BendDownColor = 2, BendDownLinetype = "DASHED",
-                    ExportReport = false, ExportZip = false, KeepOnTop = true, BackgroundWorkers = 1, CheckDxf = true, CombinePdf = false, NotifyWhenDone = true, PlateFlats = false, LibraryFolders = new List<string>(),
+                    ExportReport = false, ExportManifest = false, ExportZip = false, KeepOnTop = true, AutoSaveBeforeExport = false, KeepPdmAddIn = false, BackgroundWorkers = 1,
+                    TeamPresetsFolder = "", CheckDxf = true, CombinePdf = false, PdfWatermark = false, PdfWatermarkText = "PRELIMINARY - {date}",
+                    NotifyWhenDone = true, PlateFlats = false, LibraryFolders = new List<string>(),
                     FormatOptions = new Dictionary<string, int>(), FormatFolders = new Dictionary<string, string>()
                 };
             }
@@ -156,6 +173,12 @@ namespace RRay.Export
                     DrawingFormats = DrawingFormats == null ? defaults.DrawingFormats
                         : String.Join(",", AddIn.DrawingFormats.Select(format => format.Key).Where(key => DrawingFormats.Split(',').Select(part => part.Trim()).Contains(key))),
                     FindOtherDrawings = FindOtherDrawings,
+                    DrawingFolders = (DrawingFolders ?? new List<string>())
+                        .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)
+                        .Select(folder => folder.Trim().TrimEnd('\\', '/'))
+                        .Where(folder => folder.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Take(50).ToList(),
+                    DrawingSubfolders = DrawingSubfolders,
                     OutputLocation = OneOf(OutputLocation, defaults.OutputLocation, "document", "custom"),
                     OutputFolder = (OutputFolder ?? "").Trim(),
                     Subfolder = Subfolder == null ? defaults.Subfolder : Subfolder.Trim(),
@@ -184,10 +207,13 @@ namespace RRay.Export
                     BendDownLayer = Text(BendDownLayer, defaults.BendDownLayer),
                     BendDownColor = BendDownColor >= 1 && BendDownColor <= 256 ? BendDownColor : defaults.BendDownColor,
                     BendDownLinetype = OneOf(BendDownLinetype, defaults.BendDownLinetype, "CONTINUOUS", "DASHED", "CENTER", "PHANTOM", "HIDDEN"),
-                    ExportReport = ExportReport, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks,
+                    ExportReport = ExportReport, ExportManifest = ExportManifest, ExportZip = ExportZip, KeepOnTop = KeepOnTop, ExportInMySolidWorks = ExportInMySolidWorks,
+                    AutoSaveBeforeExport = AutoSaveBeforeExport, KeepPdmAddIn = KeepPdmAddIn,
                     BackgroundWorkers = BackgroundWorkers >= 1 && BackgroundWorkers <= 4 ? BackgroundWorkers : defaults.BackgroundWorkers,
+                    TeamPresetsFolder = (TeamPresetsFolder ?? "").Trim().Length <= 260 ? (TeamPresetsFolder ?? "").Trim().TrimEnd('\\', '/') : "",
                     SkipUnchanged = SkipUnchanged, PlateFlats = PlateFlats,
-                    CheckDxf = CheckDxf, CombinePdf = CombinePdf, NotifyWhenDone = NotifyWhenDone,
+                    CheckDxf = CheckDxf, CombinePdf = CombinePdf, PdfWatermark = PdfWatermark,
+                    PdfWatermarkText = Text(PdfWatermarkText, defaults.PdfWatermarkText), NotifyWhenDone = NotifyWhenDone,
                     LibraryFolders = (LibraryFolders ?? new List<string>())
                         .Where(folder => !String.IsNullOrWhiteSpace(folder) && folder.Trim().Length <= 260)
                         .Select(folder => folder.Trim().TrimEnd('\\', '/'))
@@ -366,22 +392,51 @@ namespace RRay.Export
             private const string SettingsKey = @"Software\RRay\Export\Settings";
             private const string LegacySettingsKey = @"Software\AutoExport\Settings";
 
-            public static List<object> Load()
+            public static List<object> Load(string teamFolder = null)
             {
                 MigrateRegistryKeyIfNeeded(LegacyPresetKey, PresetKey);
                 var presets = new List<object>();
                 var serializer = Serializer();
                 using (var key = Registry.CurrentUser.OpenSubKey(PresetKey))
                 {
-                    if (key == null) return presets;
-                    foreach (var name in key.GetValueNames().OrderBy(value => value, StringComparer.CurrentCultureIgnoreCase))
+                    if (key != null)
+                        foreach (var name in key.GetValueNames().OrderBy(value => value, StringComparer.CurrentCultureIgnoreCase))
+                        {
+                            var text = key.GetValue(name) as string;
+                            if (String.IsNullOrEmpty(text)) continue;
+                            try { presets.Add(serializer.DeserializeObject(text)); }
+                            catch (ArgumentException) { }
+                            catch (InvalidOperationException) { }
+                        }
+                }
+                foreach (var shared in LoadTeam(teamFolder)) presets.Add(shared);
+                return presets;
+            }
+
+            // Read-only shared presets from a team/network/vault folder (*.json exported by Export to file).
+            internal static List<object> LoadTeam(string folder)
+            {
+                var presets = new List<object>();
+                if (String.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return presets;
+                var serializer = Serializer();
+                string[] files;
+                try { files = Directory.GetFiles(folder, "*.json").OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase).Take(100).ToArray(); }
+                catch (Exception) { return presets; }
+                foreach (var path in files)
+                {
+                    try
                     {
-                        var text = key.GetValue(name) as string;
-                        if (String.IsNullOrEmpty(text)) continue;
-                        try { presets.Add(serializer.DeserializeObject(text)); }
-                        catch (ArgumentException) { }
-                        catch (InvalidOperationException) { }
+                        var info = new FileInfo(path);
+                        if (!info.Exists || info.Length == 0 || info.Length > 1000000) continue;
+                        var parsed = serializer.DeserializeObject(File.ReadAllText(path)) as Dictionary<string, object>;
+                        object nameObj;
+                        if (parsed == null || !parsed.TryGetValue("name", out nameObj) || !(nameObj is string) || String.IsNullOrWhiteSpace((string)nameObj))
+                            continue;
+                        parsed["shared"] = true;
+                        parsed["sourceFile"] = Path.GetFileName(path);
+                        presets.Add(parsed);
                     }
+                    catch (Exception) { }
                 }
                 return presets;
             }
@@ -402,8 +457,9 @@ namespace RRay.Export
                 foreach (var item in items)
                 {
                     var preset = item as Dictionary<string, object>;
-                    object name;
-                    if (preset == null || !preset.TryGetValue("name", out name) || !(name is string) || ((string)name).Trim().Length == 0) continue;
+                    object name, shared;
+                    if (preset == null || (preset.TryGetValue("shared", out shared) && shared is bool && (bool)shared)) continue;
+                    if (!preset.TryGetValue("name", out name) || !(name is string) || ((string)name).Trim().Length == 0) continue;
                     keep[((string)name).Trim()] = serializer.Serialize(preset);
                 }
                 using (var key = Registry.CurrentUser.CreateSubKey(PresetKey))

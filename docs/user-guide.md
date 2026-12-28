@@ -1,6 +1,6 @@
-# Auto Export user guide
+# Export user guide
 
-Auto Export writes the files a part or assembly needs to leave the building: STEP and other 3D formats for every
+Export writes the files a part or assembly needs to leave the building: STEP and other 3D formats for every
 part, and DXF or DWG flat patterns for every piece of sheet metal.
 
 ## Contents
@@ -22,7 +22,8 @@ part, and DXF or DWG flat patterns for every piece of sheet metal.
 
 ## Open the window
 
-Open a part or assembly in SolidWorks and choose **Tools > Auto Export > Export Files**. The window scans the active
+Open a part or assembly in SolidWorks and choose **Tools > Export > Export Files** (or **Export** on the **RRay Tools**
+tab if the RRay Tools host is installed). The window scans the active
 document. With nothing open it starts empty: open a part or assembly, then click **Refresh**.
 
 The window stays open while you work. Running the command again on another document offers to switch to it; the list
@@ -56,7 +57,7 @@ uses, with the total quantity across every level. The same part in two configura
 - Toolbox parts and components excluded from the bill of materials are listed but left unchecked (see
   [Settings](#settings) to change that). A sub-assembly excluded from the BOM counts its parts as excluded too.
 - Lightweight components are resolved so they can be read; the status line says how many. They go back to lightweight
-  when you close the Auto Export window or scan something else.
+  when you close the Export window or scan something else.
 - Sub-assemblies are listed so they can be exported as a whole. Turn off **List sub-assemblies** in Settings to see only
   parts.
 
@@ -64,7 +65,7 @@ uses, with the total quantity across every level. The same part in two configura
 
 **Sheet metal:** for each sheet-metal part, the scan reads its cut list. Each cut-list item holding sheet-metal bodies
 is one flat pattern, with the thickness, bounding box and material SolidWorks records for it, and the Description that
-Auto Cut List writes. A part whose cut list SolidWorks has never filled in is updated first; that changes the part, so the status line names
+CutList writes. A part whose cut list SolidWorks has never filled in is updated first; that changes the part, so the status line names
 it and SolidWorks will offer to save it when you close it.
 
 ## Bodies
@@ -73,7 +74,7 @@ A part with more than one solid body (a weldment, a multibody sheet-metal part o
 bodies under it:
 
 - With a cut list, there's one body row per cut-list item, with how many identical bodies it holds, times the part's
-  quantity. Its cut-list properties are available for the file name: the Description Auto Cut List writes, a weldment
+  quantity. Its cut-list properties are available for the file name: the Description CutList writes, a weldment
   member's Length, Sheet Metal Thickness and so on.
 - With no cut list, there's one row per solid body, by name.
 
@@ -93,7 +94,7 @@ bodies that have something to export.
 To start with, a multibody part has One file STEP, and its sheet-metal bodies have DXF (one flat pattern each), as set
 in Settings for sheet-metal parts and bodies.
 
-Auto Export writes a body on its own by copying it into a new, unsaved part made from SolidWorks' default part
+Export writes a body on its own by copying it into a new, unsaved part made from SolidWorks' default part
 template, exporting that and closing it. The file has the body's shape in the part's coordinates, without the part's
 features, colors or material (eDrawings is `.eprt`).
 
@@ -102,7 +103,7 @@ features, colors or material (eDrawings is `.eprt`).
 The scan also finds the drawings of what it lists (the assembly or part itself, its sub-assemblies and parts) and
 lists each under its model, with "of" and the model's name. They're in the **Drawings** tab too.
 
-- SolidWorks doesn't record which drawings show a model, so Auto Export looks beside each model for the drawing with
+- SolidWorks doesn't record which drawings show a model, so Export looks beside each model for the drawing with
   its name (`Bracket.SLDDRW` for `Bracket.SLDPRT`), as SolidWorks names drawings, and lists it when the drawing really
   shows that model: the drawing refers to that file, or to a file of the same name when the model is in the drawing's
   own folder (SolidWorks opens that one, so a copied project folder's drawings show the copied parts) or when the file
@@ -157,7 +158,7 @@ Each row has its own formats, in its **Formats** column. Click it for a checklis
   `{thickness}` or `{material}` say "Mixed" when the flat patterns differ. Tick Each body as well to get both the
   single files and the combined one.
 - **One file (DWG):** every flat pattern in a single DWG. SolidWorks' own flat-pattern export writes only one flat
-  pattern even when given several, so Auto Export makes a flat-pattern drawing of them all, side by side at 1:1 (as
+  pattern even when given several, so Export makes a flat-pattern drawing of them all, side by side at 1:1 (as
   Drawing, all in one), and saves it as DWG without the sheet's border and title block; the drawing itself isn't kept.
   Its bend lines and bend notes are SolidWorks' own, as in any flat-pattern drawing; there are no labels, and the
   bend-line settings (layer, color, note text) are for DXF files. Plates are drawn looking straight at their face.
@@ -240,9 +241,10 @@ An unsaved document has no folder, so choose one under Save to.
 
 ## Exporting
 
-Click **Export** (or choose a later hour in the list beside it first, see [Later](#later)). Auto Export saves the
-documents you've changed (the document and the parts it exports), then exports
-in a SolidWorks of its own, out of sight, so yours stays free: keep working, or scan another document, while it runs.
+Click **Export** (or choose a later hour in the list beside it first, see [Later](#later)). If any of the exported
+documents have unsaved changes, Export asks whether to **Save & Export**, **Export last saved** (from disk without
+saving), or **Cancel** (unless you enable **Auto-save modified documents before background export** in Settings).
+It then exports in a SolidWorks of its own, out of sight, so yours stays free: keep working, or scan another document, while it runs.
 The progress bar and status line follow it; **Stop** finishes the file being written and stops there. See
 [Exports in the background](#exports-in-the-background).
 
@@ -252,12 +254,12 @@ and STEP versions, flat-pattern options, labels, plates, 3D format options, the 
 part's files are made from the part; an assembly's own files (its STEP, its one DXF of every flat pattern) from the
 assembly and every file in it; a drawing from itself and its models. A row whose files are all unchanged isn't opened,
 which is where the time goes. Unchanged files are listed as "Unchanged since its last export", and still go in the
-report and zip. Changing a name or folder makes a new file, which is exported. Auto Export keeps what each file was
+report and zip. Changing a name or folder makes a new file, which is exported. Export keeps what each file was
 made from in `%LOCALAPPDATA%\RRay\Export\exported.json`; it starts recording with this version, so the first export
 after updating writes everything.
 
 To export in your own SolidWorks instead, tick Settings > Export options > Where exports run > **Export in my SolidWorks**.
-Then SolidWorks is busy until it finishes, and nothing is saved for it. For each row, Auto Export opens the model in its
+Then SolidWorks is busy until it finishes, and nothing is saved for it. For each row, Export opens the model in its
 own window if it isn't already, switches it to the row's configuration, writes its files, switches it back and closes
 the window it opened. When it's done, SolidWorks is back on the document you started from.
 
@@ -351,7 +353,7 @@ Click the gear button. Changes apply straight away; **Save settings** keeps them
   dashed, center, phantom or hidden) and line weight you choose (0.25 mm red to start with). Turn on **Add a bend note at
   each bend line** for notes such as `UP 90° R0.030`; the note's wording comes from a template with `{direction}`,
   `{angle}` and `{radius}`, and its height is set in millimeters. Notes go on a layer of their own (BEND_NOTES).
-  - SolidWorks itself only writes bend notes in drawings, so Auto Export adds them: it finds the bend lines in the file
+  - SolidWorks itself only writes bend notes in drawings, so Export adds them: it finds the bend lines in the file
     where the flat pattern's own bend lines fall, then reads each bend's direction, angle and radius from the part and
     writes the note beside its line. When the bend lines can't be told from the outline that way, the flat pattern is
     exported a second time without bend lines, and the lines only in the first file are the bend lines.
@@ -372,10 +374,10 @@ Click the gear button. Changes apply straight away; **Save settings** keeps them
 **3D format options:** STL output (binary or ASCII), units and position; STL/3MF/AMF resolution; 3MF and AMF units;
 Parasolid version and assembly structure; IGES surfaces, trim accuracy and assembly structure; and STEP appearances,
 face/edge properties, split periodic faces and 3D curves. Each starts at **SolidWorks' setting** (its Tools > Options >
-System Options > Export). Auto Export reads the options and their choices from your SolidWorks when the window opens,
+System Options > Export). Export reads the options and their choices from your SolidWorks when the window opens,
 so you only see what your version has.
 
-Auto Export sets SolidWorks' STEP protocol, DXF version and any 3D format options you chose only while it exports,
+Export sets SolidWorks' STEP protocol, DXF version and any 3D format options you chose only while it exports,
 then puts back your own. It also turns on "Save all components of an assembly in a single file" for STL, VRML and IGES
 while it exports, so an assembly is always one file (one file per part comes from Each component instead). Anything
 not set here comes from SolidWorks' **Tools > Options > System Options > Export**.
@@ -383,9 +385,9 @@ not set here comes from SolidWorks' **Tools > Options > System Options > Export*
 **After exporting:** open the export folder, write a report, zip the files, put the drawings in one PDF, check the
 flat patterns before the laser, and show a notification when a background export finishes.
 
-**Appearance:** the same four themes and fonts as Auto Cut List, and the same body preview options: wireframe, shaded
+**Appearance:** the same four themes and fonts as CutList, and the same body preview options: wireframe, shaded
 or shaded with edges, shadows, glossy lighting, cartoon, perspective, and the part's SolidWorks colors. The first time
-Auto Export opens, it uses Auto Cut List's theme, font and preview settings.
+Export opens, it uses CutList's theme, font and preview settings.
 
 ![Settings, Appearance page](images/settings-appearance.png)
 
@@ -408,9 +410,10 @@ its own, out of sight:
 
 - It opens the document you scanned (as saved on disk, in the same configuration), reads it as the window did, and
   writes the same files, with the same names, folders, bend lines and notes, report and zip.
-- Changed documents are saved when you click Export. A document open read-only can't be saved, so its changes aren't
-  in the export (the status line says so).
-- It starts a fresh SolidWorks every 12 parts, and if that SolidWorks closes, stops responding, or fails inside, it
+- If any exported document has unsaved changes, Export asks whether to **Save & Export** or **Export last saved** (from
+  disk) before queuing, unless **Auto-save modified documents before background export** is enabled in Settings. A
+  document open read-only can't be saved, so its changes aren't in the export (the status line says so).
+- It starts a fresh SolidWorks after 80 parts or 2.5 GB of private memory, and if that SolidWorks closes, stops responding, or fails inside, it
   starts it again and carries on from the file it was on. A file that fails SolidWorks twice is marked failed and left.
 - The first export starts SolidWorks and opens the assembly: a minute or two before the first file. SolidWorks is then
   kept for 15 minutes after the last export, so the next one starts at once.
@@ -442,8 +445,8 @@ The list beside Export says when to export: **Now**, or one of the next 24 whole
 6:00 PM, and so on; times after midnight say Tomorrow). The button then says the time ("Export 9 files at 5:00 PM").
 Clicking it saves what's changed and adds the export to the list for that time; the list goes back to Now.
 
-- At that time Windows starts the background program (a scheduled task, **Auto Export scheduled**, with a trigger for
-  each waiting export's time; it's removed when nothing is waiting, and when Auto Export is uninstalled).
+- At that time Windows starts the background program (a scheduled task, **RRay Export scheduled**, with a trigger for
+  each waiting export's time; it's removed when nothing is waiting, and when Export is uninstalled).
 - Leave the computer on and stay signed in. A locked screen is fine, and a computer that's asleep is woken for it. An
   export whose time passed while the computer was off runs as soon as it's back on.
 - Each export uses the files as they're saved on disk when it runs, so changes you save in the meantime are in it.
@@ -459,14 +462,14 @@ exports what's changed since the last.
 
 ## Troubleshooting
 
-**SolidWorks closes or stops partway through an export.** Auto Export writes each step of the last export to
+**SolidWorks closes or stops partway through an export.** Export writes each step of the last export to
 `%LOCALAPPDATA%\RRay\Export\export.log` just before doing it, so the last line says what SolidWorks was asked to do when
 it stopped. Send that file with the report.
 
 **A body won't export.** Exporting a body on its own needs a default part template: set one in SolidWorks under
 **Tools > Options > System Options > Default Templates**.
 
-**A flat pattern of a multibody part fails.** In a part with several sheet-metal bodies, Auto Export finds each cut-list
+**A flat pattern of a multibody part fails.** In a part with several sheet-metal bodies, Export finds each cut-list
 item's own flat-pattern feature (through its fixed face) and selects it before exporting, as SolidWorks requires. If it
 can't find one, that file isn't exported and the row's note says which cut-list item it is. Check that each
 sheet-metal body has its own flat pattern and that the cut list is up to date (right-click **Cut list > Update**), then
@@ -483,4 +486,4 @@ them or choose **Keep both**.
 **SolidWorks wouldn't switch configurations.** The status line says which document was left on which configuration.
 Switch it back in SolidWorks.
 
-**The window doesn't open.** Install the Microsoft Edge WebView2 Runtime, then reinstall Auto Export.
+**The window doesn't open.** Install the Microsoft Edge WebView2 Runtime, then reinstall Export.

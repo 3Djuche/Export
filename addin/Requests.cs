@@ -49,6 +49,8 @@ namespace RRay.Export
             public string When { get; set; }
             // With a later time: "daily", "weekdays" or "weekly", or nothing for once.
             public string Repeat { get; set; }
+            // Background export save policy for modified documents: ""/"ask" (confirm), "save", or "skip" (export last saved).
+            public string SavePolicy { get; set; }
             public string Id { get; set; }
         }
 
@@ -104,6 +106,12 @@ namespace RRay.Export
                     case "presetImport":
                         Reply(current, ImportPreset(current));
                         return;
+                    case "teamPresets":
+                        Reply(current, new { type = "teamPresets", presets = PresetStore.Load(settings.TeamPresetsFolder) });
+                        return;
+                    case "diagnostics":
+                        Reply(current, SaveDiagnosticsBundle(current, settings));
+                        return;
                     case "browse":
                         Reply(current, BrowseFolder(current, message.Folder, message.Purpose));
                         return;
@@ -120,7 +128,7 @@ namespace RRay.Export
                         Reply(current, CloseBatchFile(current, message.DocumentKey));
                         return;
                     case "batchQueue":
-                        Reply(current, EnqueueBatchFiles(message.Paths, settings, message.BuildQuantity));
+                        Reply(current, EnqueueBatchFiles(message.Paths, settings, message.BuildQuantity, message.SavePolicy));
                         return;
                     case "selectDocument":
                     {
@@ -200,12 +208,15 @@ namespace RRay.Export
         {
             var window = current.Window();
             string title = purpose == "library" ? "Choose a folder of purchased, vendor or library parts"
+                : purpose == "drawings" ? "Choose a folder to search for drawings"
+                : purpose == "teamPresets" ? "Choose a shared folder of team preset files"
                 : purpose == "batch" ? "Choose a folder of parts and assemblies to export" : "Choose the folder to export to";
-            string button = purpose == "library" || purpose == "batch" ? "Add folder" : "Export here";
+            string button = purpose == "library" || purpose == "batch" || purpose == "drawings" ? "Add folder"
+                : purpose == "teamPresets" ? "Use folder" : "Export here";
             string chosen;
             if (PickFolder(window, start, title, button, out chosen)) return new { type = "folder", path = chosen ?? "" };
             using (var dialog = new System.Windows.Forms.FolderBrowserDialog {
-                Description = title, ShowNewFolderButton = purpose != "library" && purpose != "batch"
+                Description = title, ShowNewFolderButton = purpose != "library" && purpose != "batch" && purpose != "drawings" && purpose != "teamPresets"
             })
             {
                 if (!String.IsNullOrEmpty(start) && Directory.Exists(start)) dialog.SelectedPath = start;

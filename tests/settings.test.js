@@ -156,3 +156,91 @@ test("3D format options start at SolidWorks' setting, and a choice is saved by k
     assert.deepEqual(app.last("save").Settings.FormatOptions, {});
     assert.equal(app.$("#format-options-none").hidden, true);
 });
+
+test("drawing search folders, PDF watermark, Keep PDM, and diagnostics zip work in Settings", async () => {
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+        if (message.Action === "save") return {type: "saved"};
+        if (message.Action === "refresh") return scanOf(assembly());
+        if (message.Action === "browse" && message.Purpose === "drawings") return {type: "folder", path: "C:\\Vault\\Drawings"};
+        if (message.Action === "diagnostics") return {type: "done", message: "Saved diagnostics to C:\\Temp\\diag.zip."};
+        return null;
+    }});
+    app.$("#open-settings").click();
+    app.type(app.$("#drawing-folder-input"), "..\\Drawings");
+    app.$("#add-drawing-folder-text").click();
+    app.$("#browse-drawing-folder").click();
+    await app.tick();
+    app.toggle(app.$("#drawing-subfolders"), true);
+
+    assert.equal(app.$("#pdf-watermark-text").disabled, true);
+    app.toggle(app.$("#pdf-watermark"), true);
+    assert.equal(app.$("#pdf-watermark-text").disabled, false);
+    app.type(app.$("#pdf-watermark-text"), "FOR REVIEW REV {rev}");
+
+    assert.equal(app.$("#keep-pdm-addin").disabled, false);
+    app.toggle(app.$("#keep-pdm-addin"), true);
+    app.toggle(app.$("#export-in-my-solidworks"), true);
+    assert.equal(app.$("#keep-pdm-addin").disabled, true);
+    app.toggle(app.$("#export-in-my-solidworks"), false);
+
+    app.$("#save").click();
+    await app.tick();
+    const saved = app.last("save").Settings;
+    assert.deepEqual(saved.DrawingFolders, ["..\\Drawings", "C:\\Vault\\Drawings"]);
+    assert.equal(saved.DrawingSubfolders, true);
+    assert.equal(saved.PdfWatermark, true);
+    assert.equal(saved.PdfWatermarkText, "FOR REVIEW REV {rev}");
+    assert.equal(saved.KeepPdmAddIn, true);
+
+    app.$("#save-diagnostics").click();
+    await app.tick();
+    assert.ok(app.last("diagnostics"));
+    assert.match(app.$("#save-status").textContent, /Saved diagnostics/);
+
+    // Changing drawing folders triggers a rescan when Settings closes.
+    const beforeRefresh = app.sent.filter(m => m.Action === "refresh").length;
+    app.$("#close-settings").click();
+    await app.tick();
+    assert.equal(app.sent.filter(m => m.Action === "refresh").length, beforeRefresh + 1);
+});
+
+test("team presets folder loads read-only [Team] presets that can be loaded without overwriting shared files", async () => {
+    const teamPreset = {name: "Company Release", shared: true, settings: {PartFormats: "step,x_t", PdfWatermark: true, PdfWatermarkText: "RELEASED"}};
+    const app = await openWindow({
+        scan: scanOf([row("Plate", {top: true})]),
+        respond: message => {
+            if (message.Action === "browse" && message.Purpose === "teamPresets") return {type: "folder", path: "Z:\\CAD\\Presets"};
+            if (message.Action === "teamPresets") {
+                return {type: "teamPresets", presets: message.Settings.TeamPresetsFolder ? [teamPreset] : []};
+            }
+            if (message.Action === "presets") return {type: "presets"};
+            return null;
+        }
+    });
+    app.$("#open-settings").click();
+    app.$('[data-settings-tab="presets"]').click();
+    app.$("#browse-team-presets").click();
+    await app.tick();
+    await app.tick();
+    assert.equal(app.$("#team-presets-folder").value, "Z:\\CAD\\Presets");
+    const options = [...app.$("#preset-list").options];
+    assert.equal(options.length, 1);
+    assert.match(options[0].textContent, /Company Release \[Team\]/);
+
+    app.select(app.$("#preset-list"), "team:Company Release");
+    assert.equal(app.$("#preset-load").disabled, false);
+    assert.equal(app.$("#preset-rename").disabled, true);
+    assert.equal(app.$("#preset-delete").disabled, true);
+
+    app.$("#preset-load").click();
+    await app.tick();
+    assert.equal(app.$("#pdf-watermark").checked, true);
+    assert.equal(app.$("#pdf-watermark-text").value, "RELEASED");
+    // Shared team presets are never persisted into personal HKCU PresetsJson.
+    assert.deepEqual(JSON.parse(app.last("presets").PresetsJson), []);
+
+    app.$("#clear-team-presets").click();
+    await app.tick();
+    assert.equal(app.$("#team-presets-folder").value, "");
+    assert.equal(app.$("#preset-list").options.length, 0);
+});

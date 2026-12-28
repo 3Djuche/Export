@@ -132,10 +132,11 @@ namespace RRay.Export
                 sendLine(serializer.Serialize(new { type = "reply", ok = true }));
                 return;
             }
-            if (req.Cmd == "unload_addins")
+            if (req.Cmd == "unload_addins" || req.Cmd == "unload_addins_keep_pdm")
             {
+                bool keepPdm = req.Cmd == "unload_addins_keep_pdm";
                 int unloaded = 0;
-                RunOnSwThread(() => { unloaded = UnloadNonEssentialAddIns(app); });
+                RunOnSwThread(() => { unloaded = UnloadNonEssentialAddIns(app, keepPdm); });
                 sendLine(serializer.Serialize(new { type = "reply", ok = true, unloaded }));
                 return;
             }
@@ -214,6 +215,8 @@ namespace RRay.Export
                     current.Warnings.Clear();
                     current.SharedRecord = ExportRecord.Load();
                     current.FileStampCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    current.ExternalMetadata = job.PdmMetadata;
+                    current.DrawingMap = job.DrawingMap;
 
                     if (!String.IsNullOrEmpty(req.StopFile))
                     {
@@ -282,6 +285,7 @@ namespace RRay.Export
                     {
                         var partSettings = settings.Clean();
                         partSettings.ExportReport = false;
+                        partSettings.ExportManifest = false;
                         partSettings.ExportZip = false;
                         partSettings.CombinePdf = false;
                         partSettings.OpenFolder = false;
@@ -337,7 +341,14 @@ namespace RRay.Export
             "Autotrace", "FeatureWorks", "TolAnalyst", "Inspection", "MBD", "PDM", "Auto Cut List", "SheetMetalCutList"
         };
 
-        internal static int UnloadNonEssentialAddIns(ISldWorks solidWorks)
+        internal static bool ShouldUnloadBackgroundAddIn(string title, bool keepPdm)
+        {
+            if (String.IsNullOrEmpty(title)) return false;
+            if (keepPdm && title.IndexOf("PDM", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return HeavyAddInKeywords.Any(kw => title.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        internal static int UnloadNonEssentialAddIns(ISldWorks solidWorks, bool keepPdm = false)
         {
             if (solidWorks == null) return 0;
             string ownGuid = typeof(AddIn).GUID.ToString("B");
@@ -357,8 +368,7 @@ namespace RRay.Export
                                 title = sub == null ? "" : (sub.GetValue("Title") as string ?? "");
                         }
                         catch (Exception) { continue; }
-                        if (String.IsNullOrEmpty(title)) continue;
-                        if (!HeavyAddInKeywords.Any(kw => title.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                        if (!ShouldUnloadBackgroundAddIn(title, keepPdm)) continue;
                         string dllPath = ResolveComServerDll(guid);
                         if (String.IsNullOrEmpty(dllPath)) continue;
                         try
@@ -371,7 +381,7 @@ namespace RRay.Export
                 }
             }
             catch (Exception) { }
-            if (unloaded > 0) ExportLog.Note("  unloaded " + unloaded + " non-essential background add-in(s)");
+            if (unloaded > 0) ExportLog.Note("  unloaded " + unloaded + " non-essential background add-in(s)" + (keepPdm ? " (kept PDM)" : ""));
             return unloaded;
         }
 

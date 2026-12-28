@@ -442,5 +442,195 @@ namespace RRay.Export
             foreach (byte b in Encoding.BigEndianUnicode.GetBytes(text)) hex.Append(b.ToString("X2", CultureInfo.InvariantCulture));
             return hex.Append(">").ToString();
         }
+
+        // ---------- Watermarking ----------
+
+        private static double FloatOf(Value value, double fallback)
+        {
+            var raw = value as Raw;
+            double n;
+            return raw != null && Double.TryParse(raw.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out n) ? n : fallback;
+        }
+
+        private static string PdfAscii(string text)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in text ?? "")
+            {
+                if (c == '\\' || c == '(' || c == ')') { sb.Append('\\').Append(c); }
+                else if (c >= 32 && c < 127) sb.Append(c);
+                else if (c == '\u2014' || c == '\u2013') sb.Append('-');
+                else if (c == '\u00B0') sb.Append(" deg");
+                else sb.Append('?');
+            }
+            return sb.ToString();
+        }
+
+        // Stamps a light, semi-transparent diagonal watermark across every page of `path` in place,
+        // without altering SolidWorks' original drawing content streams.
+        internal static void Watermark(string path, string text)
+        {
+            string clean = (text ?? "").Trim();
+            if (clean.Length == 0) return;
+            var source = Load(path);
+            var catalog = source.Resolve(source.Trailer.Get("/Root")) as Dict;
+            var root = catalog == null ? null : catalog.Get("/Pages");
+            var pages = new List<KeyValuePair<int, Dictionary<string, Value>>>();
+            var pageTree = new HashSet<int>();
+            Pages(source, root, new Dictionary<string, Value>(), pages, pageTree, new HashSet<int>(), root is Reference ? ((Reference)root).Number : -1);
+            if (pages.Count == 0) throw new InvalidOperationException(Path.GetFileName(path) + " has no pages.");
+            var pageMap = pages.ToDictionary(page => page.Key, page => page.Value);
+
+            const int Catalog = 1, PageTree = 2, WmFont = 3, WmGState = 4;
+            int nextNumber = 5;
+            var numbers = new Dictionary<int, int>();
+            var waiting = new Queue<int>();
+            Func<int, int> renumber = old => {
+                int number;
+                if (!numbers.TryGetValue(old, out number)) { numbers[old] = number = nextNumber++; waiting.Enqueue(old); }
+                return number;
+            };
+
+            var body = new MemoryStream();
+            var offsets = new SortedDictionary<int, long>();
+            Action<string> write = piece => { var bytes = Bytes.GetBytes(piece); body.Write(bytes, 0, bytes.Length); };
+            write("%PDF-1.7\n%âãÏÓ\n");
+            Action<int, string> writeObject = (number, content) => {
+                offsets[number] = body.Length;
+                write(number + " 0 obj\n" + content + "\nendobj\n");
+            };
+
+            Func<Value, string> copy = null;
+            copy = value => {
+                if (value == null) return "null";
+                if (value is Raw) return ((Raw)value).Text;
+                if (value is Name) return ((Name)value).Text;
+                if (value is Reference)
+                {
+                    int old = ((Reference)value).Number;
+                    if (pageTree.Contains(old)) return PageTree + " 0 R";
+                    return renumber(old) + " 0 R";
+                }
+                if (value is Array) return "[" + String.Join(" ", ((Array)value).Items.Select(copy)) + "]";
+                if (value is Dict)
+                    return "<<" + String.Concat(((Dict)value).Entries.Select(entry => entry.Key + " " + copy(entry.Value) + "\n")) + ">>";
+                var stream = (Stream)value;
+                var dict = new Dict();
+                foreach (var entry in stream.Dict.Entries) if (entry.Key != "/Length") dict.Entries.Add(entry);
+                dict.Set("/Length", new Raw(stream.Data.Length.ToString(CultureInfo.InvariantCulture)));
+                return copy(dict) + "\nstream\n" + stream.Data + "\nendstream";
+            };
+
+            var kids = new List<int>();
+            foreach (var page in pages) kids.Add(renumber(page.Key));
+
+            var wmStreams = new List<KeyValuePair<int, string>>();
+            string ascii = PdfAscii(clean);
+
+            while (waiting.Count > 0)
+            {
+                int old = waiting.Dequeue();
+                Value value;
+                source.Objects.TryGetValue(old, out value);
+                Dictionary<string, Value> inherited;
+                var dict = value as Dict;
+                if (dict != null && pageMap.TryGetValue(old, out inherited))
+                {
+                    var page = new Dict();
+                    foreach (var entry in dict.Entries) if (entry.Key != "/Parent") page.Entries.Add(entry);
+                    foreach (var item in inherited) if (page.Get(item.Key) == null) page.Set(item.Key, item.Value);
+                    page.Set("/Parent", new Raw(PageTree + " 0 R"));
+
+                    // Page geometry from MediaBox.
+                    double x0 = 0, y0 = 0, x1 = 792, y1 = 612;
+                    var box = source.Resolve(page.Get("/MediaBox")) as Array;
+                    if (box != null && box.Items.Count >= 4)
+                    {
+                        x0 = FloatOf(source.Resolve(box.Items[0]), 0);
+                        y0 = FloatOf(source.Resolve(box.Items[1]), 0);
+                        x1 = FloatOf(source.Resolve(box.Items[2]), 792);
+                        y1 = FloatOf(source.Resolve(box.Items[3]), 612);
+                    }
+                    double w = Math.Max(72, Math.Abs(x1 - x0));
+                    double h = Math.Max(72, Math.Abs(y1 - y0));
+                    double cx = (x0 + x1) / 2.0, cy = (y0 + y1) / 2.0;
+                    double diag = Math.Sqrt(w * w + h * h);
+                    double rad = Math.Atan2(h, w);
+                    double cos = Math.Cos(rad), sin = Math.Sin(rad);
+                    double fontSize = Math.Max(18.0, Math.Min(96.0, (diag * 0.68) / Math.Max(6.0, clean.Length * 0.62)));
+                    double textWidth = clean.Length * fontSize * 0.56;
+                    double textHeight = fontSize * 0.72;
+                    double tx = cx - (textWidth / 2.0) * cos + (textHeight / 2.0) * sin;
+                    double ty = cy - (textWidth / 2.0) * sin - (textHeight / 2.0) * cos;
+
+                    string overlay = String.Format(CultureInfo.InvariantCulture,
+                        "q\n/GS_RRAY_WM gs\n0.35 0.35 0.35 rg\nBT\n/F_RRAY_WM {0:0.##} Tf\n{1:0.#####} {2:0.#####} {3:0.#####} {4:0.#####} {5:0.##} {6:0.##} Tm\n({7}) Tj\nET\nQ\n",
+                        fontSize, cos, sin, -sin, cos, tx, ty, ascii);
+                    int wmStreamNum = nextNumber++;
+                    wmStreams.Add(new KeyValuePair<int, string>(wmStreamNum, overlay));
+
+                    // Append overlay stream to page /Contents.
+                    var existingContents = page.Get("/Contents");
+                    var newContents = new Array();
+                    if (existingContents is Array)
+                    {
+                        foreach (var item in ((Array)existingContents).Items) newContents.Items.Add(item);
+                    }
+                    else if (existingContents is Reference)
+                    {
+                        var resolvedContents = source.Resolve(existingContents) as Array;
+                        if (resolvedContents != null)
+                            foreach (var item in resolvedContents.Items) newContents.Items.Add(item);
+                        else
+                            newContents.Items.Add(existingContents);
+                    }
+                    newContents.Items.Add(new Raw(wmStreamNum + " 0 R"));
+                    page.Set("/Contents", newContents);
+
+                    // Clone /Resources so /F_RRAY_WM and /GS_RRAY_WM are available without mutating shared dicts.
+                    var resSrc = source.Resolve(page.Get("/Resources")) as Dict;
+                    var res = new Dict();
+                    if (resSrc != null) foreach (var entry in resSrc.Entries) res.Entries.Add(entry);
+                    var fontSrc = source.Resolve(res.Get("/Font")) as Dict;
+                    var fonts = new Dict();
+                    if (fontSrc != null) foreach (var entry in fontSrc.Entries) fonts.Entries.Add(entry);
+                    fonts.Set("/F_RRAY_WM", new Raw(WmFont + " 0 R"));
+                    res.Set("/Font", fonts);
+                    var gsSrc = source.Resolve(res.Get("/ExtGState")) as Dict;
+                    var gstates = new Dict();
+                    if (gsSrc != null) foreach (var entry in gsSrc.Entries) gstates.Entries.Add(entry);
+                    gstates.Set("/GS_RRAY_WM", new Raw(WmGState + " 0 R"));
+                    res.Set("/ExtGState", gstates);
+                    page.Set("/Resources", res);
+
+                    writeObject(numbers[old], copy(page));
+                }
+                else writeObject(numbers[old], copy(value));
+            }
+
+            foreach (var wm in wmStreams)
+            {
+                writeObject(wm.Key, "<</Length " + wm.Value.Length.ToString(CultureInfo.InvariantCulture) + ">>\nstream\n" + wm.Value + "\nendstream");
+            }
+            writeObject(WmFont, "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold>>");
+            writeObject(WmGState, "<</Type /ExtGState /CA 0.18 /ca 0.18>>");
+            writeObject(Catalog, "<</Type /Catalog /Pages " + PageTree + " 0 R>>");
+            writeObject(PageTree, "<</Type /Pages /Count " + kids.Count + " /Kids [" + String.Join(" ", kids.Select(kid => kid + " 0 R")) + "]>>");
+
+            long xref = body.Length;
+            int size = nextNumber;
+            var table = new StringBuilder("xref\n0 " + size + "\n0000000000 65535 f\r\n");
+            for (int number = 1; number < size; number++)
+            {
+                long offset;
+                table.Append(offsets.TryGetValue(number, out offset) ? offset.ToString("D10", CultureInfo.InvariantCulture) + " 00000 n\r\n" : "0000000000 65535 f\r\n");
+            }
+            write(table.ToString());
+            write("trailer\n<</Size " + size + " /Root " + Catalog + " 0 R>>\nstartxref\n" + xref + "\n%%EOF\n");
+            string temporary = path + ".part";
+            File.WriteAllBytes(temporary, body.ToArray());
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(temporary, path);
+        }
     }
 }

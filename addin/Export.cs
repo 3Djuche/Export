@@ -589,7 +589,23 @@ namespace RRay.Export
                                             // Skip re-suppressing flat patterns when closing this part in background mode and no drawings
                                             // are in the batch (assemblies are exported first, so leaving a closed part flattened is safe).
                                             bool skipFlatRestore = !anyDrawingInJob && noMoreConfigs && noMoreNonFlat && current.StopIfDocumentCloses && prepared != null && prepared.Opened && !prepared.KeepOpen;
-                                            if (drawing != null) WriteDrawing(prepared.Model, target);
+                                            if (drawing != null)
+                                            {
+                                                WriteDrawing(prepared.Model, target);
+                                                if (settings.PdfWatermark && target.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                                                {
+                                                    Row drawingModel = null;
+                                                    if (drawing.Models != null && drawing.Models.Count > 0)
+                                                        current.Rows.TryGetValue(drawing.Models[0], out drawingModel);
+                                                    string wmText = RenderWatermarkText(settings.PdfWatermarkText, drawingModel, drawing, build,
+                                                        DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), current.ExternalMetadata);
+                                                    if (!String.IsNullOrWhiteSpace(wmText))
+                                                    {
+                                                        try { PdfCombine.Watermark(target, wmText); }
+                                                        catch (Exception wmError) { notes.Add("PDF watermark couldn't be applied: " + wmError.Message); }
+                                                    }
+                                                }
+                                            }
                                             else if (output.Kind == "flat" && output.Format == "drw")
                                                 notes = WriteFlatDrawing(prepared.Model, row, new[] { output.Item ?? "" }, target);
                                             else if (output.Kind == "flat")
@@ -698,11 +714,11 @@ namespace RRay.Export
                 ExportLog.FlushAndClose();
             }
 
-            return Summarize(current, results, settings, report, clock.Elapsed.TotalSeconds);
+            return Summarize(current, results, settings, report, clock.Elapsed.TotalSeconds, build);
         }
 
-        // The export's answer to the window: what was written, skipped and failed, with the report and zip when asked.
-        private object Summarize(Session current, Dictionary<string, object>[] results, ExportSettings settings, string[][] report, double seconds)
+        // The export's answer to the window: what was written, skipped and failed, with the report, manifest and zip when asked.
+        private object Summarize(Session current, Dictionary<string, object>[] results, ExportSettings settings, string[][] report, double seconds, int build = 1)
         {
             int written = results.Count(result => result != null && (string)result["status"] == "ok");
             int unchanged = results.Count(result => result != null && result.ContainsKey("unchanged"));
@@ -758,8 +774,9 @@ namespace RRay.Export
                         combined = null;
                     }
             }
-            // The report and zip go with the files, in the deepest folder that holds them all.
-            if (package.Count > 0 && root.Length > 0 && (settings.ExportReport || settings.ExportZip))
+            // The report, manifest and zip go with the files, in the deepest folder that holds them all.
+            string manifestFile = null;
+            if (package.Count > 0 && root.Length > 0 && (settings.ExportReport || settings.ExportManifest || settings.ExportZip))
             {
                 var writtenFiles = package.Select(result => (string)result["file"]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 try
@@ -774,6 +791,18 @@ namespace RRay.Export
                 catch (Exception error) { current.Warnings.Add("The export report couldn't be written: " + error.Message); }
                 try
                 {
+                    if (settings.ExportManifest)
+                    {
+                        string docPath = current.Document != null ? SafePath(current.Document) : "";
+                        string docConfig = current.Document != null ? ActiveConfiguration(current.Document) : "";
+                        manifestFile = WriteManifest(root, current.DocumentTitle, docPath, docConfig, build, seconds, results, report ?? new string[0][]);
+                        writtenFiles.Add(manifestFile);
+                        parts.Add("a manifest (" + Path.GetFileName(manifestFile) + ")");
+                    }
+                }
+                catch (Exception error) { current.Warnings.Add("The export manifest couldn't be written: " + error.Message); }
+                try
+                {
                     if (settings.ExportZip)
                         parts.Add("zipped as " + Path.GetFileName(WriteZip(root, current.DocumentTitle, writtenFiles)));
                 }
@@ -782,7 +811,7 @@ namespace RRay.Export
             if (settings.OpenFolder && package.Count > 0 && root.Length > 0)
                 try { OpenFolder(root); } catch (Exception) { }
             return new {
-                type = "exported", ok = failed == 0, message = String.Join(", ", parts) + folderText + ".", folder = root, results
+                type = "exported", ok = failed == 0, message = String.Join(", ", parts) + folderText + ".", folder = root, manifest = manifestFile ?? "", results
             };
         }
 

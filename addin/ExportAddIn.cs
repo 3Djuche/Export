@@ -31,14 +31,12 @@ namespace RRay.Export
         public const string Version = "0.1.0";
         private const int GroupId = 681207;
         private const string SharedHostAddinGuid = "{7D4C8E32-4B9A-4D21-9E5F-2A7C1E6B8F41}";
-        private const string CommandTabName = "RRay Tools";
         private const string WindowExe = "rray-export.exe";
         private ISldWorks app;
         // The same, for the static export helpers (set and cleared with it).
         private static ISldWorks SolidWorksApp;
         private ICommandManager commands;
         private int addinCookie;
-        private readonly int[] menuCommandIds = { -1, -1, -1, -1 };
         // Posts work from the window's reader thread back to SolidWorks' main thread, where API calls must run.
         private System.Windows.Forms.Control dispatcher;
         private Session session;
@@ -159,7 +157,6 @@ namespace RRay.Export
             }
             StopDocumentWatcher();
             if (dispatcher != null) { dispatcher.Dispose(); dispatcher = null; }
-            RemoveToolsMenuItems();
             if (commands != null) commands.RemoveCommandGroup(GroupId);
             commands = null;
             app = null;
@@ -188,115 +185,6 @@ namespace RRay.Export
                 }
             }
             catch { return false; }
-        }
-
-        private void RemoveOwnTab(int documentType, string tabName)
-        {
-            try
-            {
-                var tab = commands != null ? commands.GetCommandTab(documentType, tabName) : null;
-                if (tab != null) commands.RemoveCommandTab(tab);
-            }
-            catch { }
-        }
-
-        private void AddToSharedTab(int documentType, int commandId)
-        {
-            if (commandId == 0) return;
-            var tab = GetOrCreateSharedTab(documentType);
-            if (tab == null) return;
-            var boxes = tab.CommandTabBoxes() as object[];
-            if (boxes != null)
-            {
-                foreach (object boxObj in boxes)
-                {
-                    var box = boxObj as CommandTabBox;
-                    if (box == null) continue;
-                    object idsObj, textObj;
-                    box.GetCommands(out idsObj, out textObj);
-                    var ids = idsObj as int[];
-                    if (ids != null && ids.Contains(commandId)) return;
-                }
-            }
-            tab.AddCommandTabBox().AddCommands(
-                new[] { commandId },
-                new[] { (int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow });
-        }
-
-        private CommandTab GetOrCreateSharedTab(int documentType)
-        {
-            CommandTab primary = null;
-            var tabs = commands.CommandTabs(documentType) as object[];
-            if (tabs != null)
-            {
-                foreach (object tabObj in tabs)
-                {
-                    var existing = tabObj as CommandTab;
-                    if (existing == null) continue;
-                    if (string.Equals(existing.Name, CommandTabName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (primary == null) primary = existing;
-                        else { try { commands.RemoveCommandTab(existing); } catch { } }
-                    }
-                }
-            }
-            return primary ?? commands.AddCommandTab(documentType, CommandTabName);
-        }
-
-        private void AddToolsMenuItems(string iconPath)
-        {
-            int[] documentTypes =
-            {
-                (int)swDocumentTypes_e.swDocNONE,
-                (int)swDocumentTypes_e.swDocPART,
-                (int)swDocumentTypes_e.swDocASSEMBLY,
-                (int)swDocumentTypes_e.swDocDRAWING
-            };
-            string icon = File.Exists(iconPath) ? iconPath : "";
-            for (int i = 0; i < documentTypes.Length; i++)
-            {
-                int id = app.AddMenuItem4(
-                    documentTypes[i],
-                    addinCookie,
-                    "Export@RRay Tools@&Tools",
-                    -1,
-                    "OpenExport",
-                    "CanOpen",
-                    "Export the active part or assembly to STEP and other formats, and its sheet metal to flat patterns",
-                    icon);
-                if (id <= 0)
-                {
-                    app.AddMenu(documentTypes[i], "RRay Tools@&Tools", -1);
-                    id = app.AddMenuItem4(
-                        documentTypes[i],
-                        addinCookie,
-                        "Export@RRay Tools@&Tools",
-                        -1,
-                        "OpenExport",
-                        "CanOpen",
-                        "Export the active part or assembly to STEP and other formats, and its sheet metal to flat patterns",
-                        icon);
-                }
-                menuCommandIds[i] = id;
-            }
-        }
-
-        private void RemoveToolsMenuItems()
-        {
-            if (app == null) return;
-            int[] documentTypes =
-            {
-                (int)swDocumentTypes_e.swDocNONE,
-                (int)swDocumentTypes_e.swDocPART,
-                (int)swDocumentTypes_e.swDocASSEMBLY,
-                (int)swDocumentTypes_e.swDocDRAWING
-            };
-            for (int i = 0; i < menuCommandIds.Length; i++)
-            {
-                if (menuCommandIds[i] <= 0) continue;
-                try { app.RemoveFromMenu(menuCommandIds[i], documentTypes[i], 0, false); } catch { }
-                menuCommandIds[i] = -1;
-            }
         }
 
         // Opens the window on the active part or assembly (or empty, when neither is active).

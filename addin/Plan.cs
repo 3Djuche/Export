@@ -72,7 +72,7 @@ namespace RRay.Export
                     string folder = CombinePath(rootFolder, settings.FolderPerFormat ? FormatFolderName(settings, format.Key, format.Folder) : "");
                     planned.Add(new PlannedOutput {
                         Row = row, Label = format.Name, Folder = folder,
-                        Name = RenderTemplate(settings.NameTemplate, row, null, null, null, build, today),
+                        Name = RenderTemplate(settings.NameTemplate, row, null, null, null, build, today, current.ExternalMetadata),
                         Extension = ext,
                         Output = new Output { Row = row.Key, Kind = "model", Format = format.Key, Item = "", File = "" }
                     });
@@ -90,7 +90,7 @@ namespace RRay.Export
                         var pseudoRow = new Row { Name = row.Name, Configuration = row.Configuration, Quantity = 1, Material = row.Material, Properties = row.Properties, Flats = new List<Flat> { all } };
                         planned.Add(new PlannedOutput {
                             Row = row, Flat = all, Label = "DXF (1 file)", Folder = folder,
-                            Name = RenderTemplate(settings.FlatNameTemplate, pseudoRow, all, null, null, build, today),
+                            Name = RenderTemplate(settings.FlatNameTemplate, pseudoRow, all, null, null, build, today, current.ExternalMetadata),
                             Extension = ".dxf",
                             Output = new Output { Row = row.Key, Kind = "asmflats", Format = "dxf", Item = String.Join("\n", parts.Select(p => p.Key)), File = "" }
                         });
@@ -116,7 +116,7 @@ namespace RRay.Export
                                 FlatGroupingFolder(settings, row, all, null, null, build, today));
                             planned.Add(new PlannedOutput {
                                 Row = row, Flat = all, Label = label, Folder = folder,
-                                Name = RenderTemplate(settings.FlatNameTemplate, row, all, null, null, build, today),
+                                Name = RenderTemplate(settings.FlatNameTemplate, row, all, null, null, build, today, current.ExternalMetadata),
                                 Extension = ext,
                                 Output = new Output { Row = row.Key, Kind = "flats", Format = baseKey, Item = "", File = "" }
                             });
@@ -130,7 +130,7 @@ namespace RRay.Export
                                     FlatGroupingFolder(settings, row, flat, null, null, build, today));
                                 planned.Add(new PlannedOutput {
                                     Row = row, Flat = flat, Label = label, Folder = folder,
-                                    Name = RenderTemplate(settings.FlatNameTemplate, row, flat, null, null, build, today),
+                                    Name = RenderTemplate(settings.FlatNameTemplate, row, flat, null, null, build, today, current.ExternalMetadata),
                                     Extension = ext,
                                     Output = new Output { Row = row.Key, Kind = "flat", Format = baseKey, Item = flat.Item, File = "" }
                                 });
@@ -148,7 +148,7 @@ namespace RRay.Export
                             string folder = CombinePath(rootFolder, settings.FolderPerFormat ? FormatFolderName(settings, format.Key, format.Folder) : "");
                             planned.Add(new PlannedOutput {
                                 Row = row, Body = body, Label = format.Name, Folder = folder,
-                                Name = RenderTemplate(settings.BodyNameTemplate, row, null, body, null, build, today),
+                                Name = RenderTemplate(settings.BodyNameTemplate, row, null, body, null, build, today, current.ExternalMetadata),
                                 Extension = format.PartExtension,
                                 Output = new Output { Row = row.Key, Kind = "body", Format = format.Key, Item = body.Item, File = "" }
                             });
@@ -166,7 +166,7 @@ namespace RRay.Export
                                         FlatGroupingFolder(settings, row, flat, null, null, build, today));
                                     planned.Add(new PlannedOutput {
                                         Row = row, Flat = flat, Body = body, Label = FlatLabel(key), Folder = folder,
-                                        Name = RenderTemplate(settings.FlatNameTemplate, row, flat, null, null, build, today),
+                                        Name = RenderTemplate(settings.FlatNameTemplate, row, flat, null, null, build, today, current.ExternalMetadata),
                                         Extension = FlatExtension(key),
                                         Output = new Output { Row = row.Key, Kind = "flat", Format = key, Item = flat.Item, File = "" }
                                     });
@@ -188,7 +188,7 @@ namespace RRay.Export
                         string folder = CombinePath(rootFolder, settings.FolderPerFormat ? FormatFolderName(settings, "drawing:" + format.Key, format.Folder) : "");
                         planned.Add(new PlannedOutput {
                             Row = model, Drawing = drawing, Label = format.Name, Folder = folder,
-                            Name = RenderTemplate(settings.DrawingNameTemplate, model, null, null, drawing, build, today),
+                            Name = RenderTemplate(settings.DrawingNameTemplate, model, null, null, drawing, build, today, current.ExternalMetadata),
                             Extension = format.PartExtension,
                             Output = new Output { Row = drawing.Key, Kind = "drawing", Format = format.Key, Item = "", File = "" }
                         });
@@ -227,7 +227,7 @@ namespace RRay.Export
                 item.Output.File = candidate;
             }
 
-            report = settings.ExportReport ? planned.Select(item => PlanReportRow(item, build, today)).ToArray() : null;
+            report = (settings.ExportReport || settings.ExportManifest) ? planned.Select(item => PlanReportRow(item, build, today)).ToArray() : null;
             return planned.Select(item => item.Output).ToArray();
         }
 
@@ -405,9 +405,14 @@ namespace RRay.Export
             return values;
         }
 
-        private static string RenderTemplate(string template, Row row, Flat flat, BodyItem body, DrawingRow drawing, int build, string today)
+        private static string RenderTemplate(string template, Row row, Flat flat, BodyItem body, DrawingRow drawing, int build, string today, Dictionary<string, string> externalMetadata = null)
         {
             var values = FieldValues(row, flat, body, drawing, build, today);
+            if ((!values.ContainsKey("rev") || String.IsNullOrEmpty(values["rev"])) && externalMetadata != null)
+            {
+                string extRev = RevisionOf(externalMetadata);
+                if (extRev.Length > 0) values["rev"] = extRev;
+            }
             string text = template ?? "";
             var literals = new List<string>();
             var vals = new List<string>();
@@ -417,7 +422,11 @@ namespace RRay.Export
                 literals.Add(text.Substring(last, match.Index - last));
                 string field = match.Groups[1].Value.Trim();
                 string val = "";
-                if (field.StartsWith("prop:", StringComparison.OrdinalIgnoreCase))
+                if (field.StartsWith("pdm:", StringComparison.OrdinalIgnoreCase))
+                {
+                    val = Prop(externalMetadata, field.Substring(4).Trim());
+                }
+                else if (field.StartsWith("prop:", StringComparison.OrdinalIgnoreCase))
                 {
                     string propName = field.Substring(5).Trim();
                     val = Prop(flat == null ? null : flat.Properties, propName);
@@ -447,6 +456,58 @@ namespace RRay.Export
             string name = Regex.Replace(CleanFileValue(sb.ToString()), @"\s+", " ").TrimEnd(' ', '.').Trim();
             if (name.Length > 0) return name;
             return drawing != null ? CleanFileValue(drawing.Name) : CleanFileValue(row == null ? "Untitled" : row.Name);
+        }
+
+        // Expands template tokens in a PDF watermark string ({rev}, {date}, {name}, {config}, {qty}, {material},
+        // {description}, {prop:Name}, {pdm:Key}) while preserving normal punctuation/spaces (unlike file-name cleaning).
+        private static string RenderWatermarkText(string template, Row row, DrawingRow drawing, int build, string today, Dictionary<string, string> externalMetadata = null)
+        {
+            string text = (template ?? "").Trim();
+            if (text.Length == 0) return "";
+            var values = FieldValues(row, null, null, drawing, Math.Max(1, build), today ?? DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            if ((!values.ContainsKey("rev") || String.IsNullOrEmpty(values["rev"])) && externalMetadata != null)
+            {
+                string extRev = RevisionOf(externalMetadata);
+                if (extRev.Length > 0) values["rev"] = extRev;
+            }
+            var matches = Regex.Matches(text, @"\{([^{}]+)\}");
+            if (matches.Count == 0) return text;
+            var literals = new List<string>();
+            var vals = new List<string>();
+            int last = 0;
+            foreach (Match match in matches)
+            {
+                literals.Add(text.Substring(last, match.Index - last));
+                string field = match.Groups[1].Value.Trim();
+                string val = "";
+                if (field.StartsWith("pdm:", StringComparison.OrdinalIgnoreCase))
+                {
+                    val = Prop(externalMetadata, field.Substring(4).Trim());
+                }
+                else if (field.StartsWith("prop:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string propName = field.Substring(5).Trim();
+                    val = Prop(row == null ? null : row.Properties, propName);
+                }
+                else values.TryGetValue(field, out val);
+                vals.Add((val ?? "").Trim());
+                last = match.Index + match.Length;
+            }
+            literals.Add(text.Substring(last));
+            for (int i = 0; i < vals.Count; i++)
+            {
+                if (vals[i].Length > 0) continue;
+                bool before = false;
+                for (int j = 0; j < i; j++)
+                    if (literals[j].Length > 0 || vals[j].Length > 0) { before = true; break; }
+                if (!before && literals[i].Length > 0) before = true;
+                if (before) literals[i] = Regex.Replace(literals[i], @"[\s\-_]+$", "");
+                else literals[i + 1] = Regex.Replace(literals[i + 1], @"^[\s\-_]+", "");
+            }
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < vals.Count; i++) sb.Append(literals[i]).Append(vals[i]);
+            sb.Append(literals[vals.Count]);
+            return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
         }
 
         private static string FlatGroupingFolder(ExportSettings settings, Row row, Flat flat, BodyItem body, DrawingRow drawing, int build, string today)

@@ -30,7 +30,8 @@ two work together: flat-pattern file names can use the Description that CutList 
 - **Flat patterns:** one DXF or DWG per sheet-metal cut-list item, at 1:1 straight from the part (no drawing), with
   bend lines, forming tools, sketches and the rest as you choose, in the DXF/DWG version your cutting software needs.
   Optionally, plates that aren't sheet metal (flat bodies of one thickness) get one too: the outline of their face.
-- **Exports in the background:** Export saves what's changed and runs in a hidden SolidWorks of its own, restarted
+- **Exports in the background:** Export runs in a hidden SolidWorks of its own (asking before saving any modified
+  documents, unless auto-save is turned on in Settings), restarted
   if it crashes and carrying on, while your SolidWorks stays free; it's kept warm for the next export. A list beside
   Export sets it for a later hour instead, which Windows starts then (waking the computer); **Exports...** shows
   what's running, waiting and finished. A setting exports in your own SolidWorks instead. **Skip unchanged** leaves

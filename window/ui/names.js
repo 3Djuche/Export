@@ -76,7 +76,7 @@ function fieldValues(row, flat) {
 function unknownFields(template, kind) {
     const allowed = kind === "model" ? commonFields : [...commonFields, ...flatFields];
     return [...String(template ?? "").matchAll(/\{([^{}]*)\}/g)].map(match => match[1].trim())
-        .filter(field => !/^prop:.+/i.test(field) && !allowed.includes(field.toLowerCase()));
+        .filter(field => !/^(prop|pdm):.+$/i.test(field) && !allowed.includes(field.toLowerCase()));
 }
 
 // Fills in a template. A blank field is left out together with the spaces, hyphens, underscores and dots typed
@@ -90,7 +90,10 @@ function renderName(template, row, flat) {
         parts.push({literal: text.slice(last, match.index)});
         const field = match[1].trim();
         let value;
-        if (/^prop:/i.test(field)) {
+        if (/^pdm:/i.test(field)) {
+            const name = field.slice(4);
+            value = property(row.pdmMetadata, name) || property(scan.pdmMetadata, name);
+        } else if (/^prop:/i.test(field)) {
             const name = field.slice(5);
             value = property(flat?.properties, name) || property(row.properties, name) || property(row.parent?.properties, name) ||
                 property(row.model?.properties, name);

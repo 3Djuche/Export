@@ -19,7 +19,7 @@ const formats = [
 function defaults() {
     return {
         AssemblyFormats: "step", PartFormats: "step", SheetFormats: "step,dxf", BodyFormats: "dxf", NameTemplate: "{name}", FlatNameTemplate: "{name}_{item}", BodyNameTemplate: "{name}_{item}",
-        DrawingNameTemplate: "{name}", DrawingFormats: "pdf", FindOtherDrawings: false,
+        DrawingNameTemplate: "{name}", DrawingFormats: "pdf", FindOtherDrawings: false, DrawingFolders: [], DrawingSubfolders: false,
         OutputLocation: "document", OutputFolder: "", Subfolder: "Exports", FolderPerFormat: true,
         FlatGrouping: "none", Conflict: "replace", StepAP: 214, DxfVersion: "R2000", FlatOptions: 5,
         UncheckToolbox: true, UncheckExcluded: true, IncludeSubassemblies: true, AllConfigurations: false,
@@ -27,7 +27,10 @@ function defaults() {
         DisplayStyle: "edges", Shadows: false, Gloss: false, Cartoon: false, Perspective: false, PartColors: true,
         LabelCombined: true, BendStyling: true, BendLayer: "BEND", BendColor: 1, BendLinetype: "CONTINUOUS", BendLineweight: 25,
         BendNotes: false, BendNoteHeight: 3, BendNoteFormat: "{direction} {angle}\u00B0 R{radius}",
-        ExportReport: false, ExportZip: false, FormatOptions: {}, FormatFolders: {}, KeepOnTop: true, PlateFlats: false, LibraryFolders: []
+        ExportReport: false, ExportManifest: false, ExportZip: false, FormatOptions: {}, FormatFolders: {}, KeepOnTop: true,
+        AutoSaveBeforeExport: false, KeepPdmAddIn: false, TeamPresetsFolder: "",
+        CombinePdf: false, PdfWatermark: false, PdfWatermarkText: "PRELIMINARY - {date}",
+        PlateFlats: false, LibraryFolders: []
     };
 }
 

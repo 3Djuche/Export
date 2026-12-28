@@ -25,6 +25,62 @@ $("#find-other-drawings").addEventListener("change", () => {
     rescanNeeded = true;
     update();
 });
+// Additional drawing search folders (absolute, or relative to each model's folder). Changing them scans again.
+function renderDrawingFolders() {
+    const folders = settings.DrawingFolders ?? [];
+    $("#drawing-folders-none").hidden = folders.length > 0;
+    $("#drawing-folders").replaceChildren(...folders.map((folder, index) => {
+        const item = document.createElement("li");
+        const text = document.createElement("span");
+        text.textContent = folder;
+        text.title = folder;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.setAttribute("aria-label", "Remove " + folder);
+        remove.addEventListener("click", () => {
+            settings.DrawingFolders = folders.filter((_, other) => other !== index);
+            rescanNeeded = true;
+            renderDrawingFolders();
+            update();
+        });
+        item.append(text, remove);
+        return item;
+    }));
+}
+function addDrawingFolder(folder) {
+    const clean = (folder ?? "").trim().replace(/[\\/]+$/, "");
+    if (!clean) return;
+    const folders = settings.DrawingFolders ?? [];
+    if (!folders.some(existing => existing.toLowerCase() === clean.toLowerCase())) {
+        settings.DrawingFolders = [...folders, clean];
+        rescanNeeded = true;
+    }
+    renderDrawingFolders();
+    update();
+}
+$("#add-drawing-folder-text").addEventListener("click", () => {
+    const field = $("#drawing-folder-input");
+    addDrawingFolder(field.value);
+    field.value = "";
+});
+$("#drawing-folder-input").addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const field = $("#drawing-folder-input");
+    addDrawingFolder(field.value);
+    field.value = "";
+});
+$("#browse-drawing-folder").addEventListener("click", async () => {
+    const message = await run("browse", {Folder: (settings.DrawingFolders ?? []).at(-1) || scan.documentFolder, Purpose: "drawings"}, "");
+    if (message?.type !== "folder" || !message.path) return;
+    addDrawingFolder(message.path);
+});
+$("#drawing-subfolders").addEventListener("change", () => {
+    settings.DrawingSubfolders = $("#drawing-subfolders").checked;
+    rescanNeeded = true;
+    update();
+});
 // Folders of purchased, vendor or library parts: their parts get no flat patterns. Changing the list scans again.
 function renderLibraryFolders() {
     const folders = settings.LibraryFolders ?? [];
@@ -79,7 +135,15 @@ for (const [selector, key, flag] of [["#uncheck-toolbox", "UncheckToolbox", "too
     });
 }
 $("#open-folder-after").addEventListener("change", () => { settings.OpenFolder = $("#open-folder-after").checked; update(); });
-$("#export-in-my-solidworks").addEventListener("change", () => { settings.ExportInMySolidWorks = $("#export-in-my-solidworks").checked; $("#background-workers").disabled = settings.ExportInMySolidWorks; update(); });
+$("#export-in-my-solidworks").addEventListener("change", () => {
+    settings.ExportInMySolidWorks = $("#export-in-my-solidworks").checked;
+    $("#background-workers").disabled = settings.ExportInMySolidWorks;
+    $("#auto-save-before-export").disabled = settings.ExportInMySolidWorks;
+    $("#keep-pdm-addin").disabled = settings.ExportInMySolidWorks;
+    update();
+});
+$("#auto-save-before-export").addEventListener("change", () => { settings.AutoSaveBeforeExport = $("#auto-save-before-export").checked; update(); });
+$("#keep-pdm-addin").addEventListener("change", () => { settings.KeepPdmAddIn = $("#keep-pdm-addin").checked; update(); });
 $("#use-export-cache").addEventListener("change", () => { settings.UseExportCache = $("#use-export-cache").checked; update(); });
 $("#background-workers").addEventListener("change", () => {
     const n = Math.floor(Number($("#background-workers").value));
@@ -88,8 +152,15 @@ $("#background-workers").addEventListener("change", () => {
 });
 $("#label-combined").addEventListener("change", () => { settings.LabelCombined = $("#label-combined").checked; update(); });
 $("#export-report").addEventListener("change", () => { settings.ExportReport = $("#export-report").checked; update(); });
+$("#export-manifest").addEventListener("change", () => { settings.ExportManifest = $("#export-manifest").checked; update(); });
 $("#export-zip").addEventListener("change", () => { settings.ExportZip = $("#export-zip").checked; update(); });
 $("#combine-pdf").addEventListener("change", () => { settings.CombinePdf = $("#combine-pdf").checked; update(); });
+$("#pdf-watermark").addEventListener("change", () => {
+    settings.PdfWatermark = $("#pdf-watermark").checked;
+    $("#pdf-watermark-text").disabled = !settings.PdfWatermark;
+    update();
+});
+$("#pdf-watermark-text").addEventListener("input", () => { settings.PdfWatermarkText = $("#pdf-watermark-text").value; update(); });
 $("#check-dxf").addEventListener("change", () => { settings.CheckDxf = $("#check-dxf").checked; update(); });
 $("#notify-done").addEventListener("change", () => { settings.NotifyWhenDone = $("#notify-done").checked; update(); });
 $("#build-quantity").addEventListener("input", () => {
@@ -274,6 +345,12 @@ $("#save").addEventListener("click", async () => {
     } else if (message?.type === "error") notice.textContent = message.message;
     update();
 });
+$("#save-diagnostics").addEventListener("click", async () => {
+    const message = await run("diagnostics", {}, "Collecting diagnostics...");
+    const notice = $("#save-status");
+    clearTimeout(saveNoticeTimer);
+    if (message?.message) notice.textContent = message.message;
+});
 
 let presets = [];
 let activePreset = "";
@@ -282,7 +359,8 @@ const presetList = $("#preset-list");
 const presetName = $("#preset-name");
 const presetStatus = $("#preset-status");
 const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-const findPreset = name => presets.find(preset => sameName(preset.name, name));
+const findPreset = name => presets.find(preset => !preset.shared && sameName(preset.name, name)) || presets.find(preset => sameName(preset.name, name));
+const findPersonalPreset = name => presets.find(preset => !preset.shared && sameName(preset.name, name));
 
 function pick(source) {
     return Object.fromEntries(presetKeys.map(key => [key, source[key]]));
@@ -295,9 +373,10 @@ function validatePreset(value) {
     const clean = {};
     for (const key of presetKeys) {
         const fallback = input.defaults[key];
-        clean[key] = typeof stored[key] === typeof fallback ? stored[key] : fallback;
+        if (Array.isArray(fallback)) clean[key] = Array.isArray(stored[key]) ? [...stored[key]] : [...fallback];
+        else clean[key] = typeof stored[key] === typeof fallback ? stored[key] : fallback;
     }
-    return {name: value.name.trim().slice(0, 80), settings: clean};
+    return {name: value.name.trim().slice(0, 80), settings: clean, shared: Boolean(value.shared)};
 }
 
 function updatePresetIndicator() {
@@ -305,21 +384,35 @@ function updatePresetIndicator() {
     const changed = preset && JSON.stringify(pick(settings)) !== JSON.stringify(preset.settings);
     const text = preset ? "Preset: " + preset.name + (changed ? " (changed)" : "") : "";
     $("#preset-indicator").textContent = text;
-    $("#preset-active").textContent = preset ? "In use: " + preset.name + (changed ? ", with changes not saved to it." : ".") : "No preset in use.";
+    $("#preset-active").textContent = preset ? "In use: " + preset.name + (preset.shared ? " [Team]" : "") + (changed ? ", with changes not saved to it." : ".") : "No preset in use.";
 }
 
 function renderPresets(selected) {
     const keep = selected ?? presetList.value;
     presetList.replaceChildren(...presets.map(preset => {
         const option = document.createElement("option");
-        option.value = preset.name;
-        option.textContent = preset.name + (sameName(preset.name, activePreset) ? " (in use)" : "");
+        option.value = preset.shared ? "team:" + preset.name : preset.name;
+        option.textContent = preset.name + (preset.shared ? " [Team]" : "") + (sameName(preset.name, activePreset) ? " (in use)" : "");
         return option;
     }));
-    if (keep && findPreset(keep)) presetList.value = findPreset(keep).name;
-    const any = Boolean(presetList.value);
-    for (const id of ["#preset-load", "#preset-rename", "#preset-delete", "#preset-export"]) $(id).disabled = busy || !any;
+    const matchOption = keep && [...presetList.options].find(opt => opt.value === keep || opt.value === "team:" + keep);
+    if (matchOption) presetList.value = matchOption.value;
+    const chosen = selectedPreset();
+    const any = Boolean(chosen);
+    const isShared = Boolean(chosen?.shared);
+    $("#preset-load").disabled = busy || !any;
+    $("#preset-export").disabled = busy || !any;
+    $("#preset-rename").disabled = busy || !any || isShared;
+    $("#preset-delete").disabled = busy || !any || isShared;
     updatePresetIndicator();
+}
+
+function selectedPreset() {
+    const val = presetList.value;
+    if (!val) return null;
+    const shared = val.startsWith("team:");
+    const name = shared ? val.slice(5) : val;
+    return presets.find(preset => Boolean(preset.shared) === shared && sameName(preset.name, name)) || findPreset(name);
 }
 
 function askPreset(text, action) {
@@ -333,11 +426,12 @@ function clearPresetConfirm() {
 }
 $("#preset-confirm-yes").addEventListener("click", () => { const action = pendingConfirm; clearPresetConfirm(); if (action) action(); });
 $("#preset-confirm-no").addEventListener("click", clearPresetConfirm);
-presetList.addEventListener("change", () => { presetName.value = presetList.value; renderPresets(); });
+presetList.addEventListener("change", () => { const p = selectedPreset(); presetName.value = p ? p.name : ""; renderPresets(); });
 
-// Saves the preset list (and, as the add-in does for presets, the current settings).
+// Saves the personal preset list (never overwrites shared team presets) and the current settings.
 async function storePresets(text, selected) {
-    const message = await run("presets", {PresetsJson: JSON.stringify(presets), ActivePreset: activePreset}, "");
+    const personal = presets.filter(preset => !preset.shared).map(({name, settings: s}) => ({name, settings: s}));
+    const message = await run("presets", {PresetsJson: JSON.stringify(personal), ActivePreset: activePreset}, "");
     if (message?.type === "presets") {
         savedSettings = JSON.stringify(settings);
         presetStatus.textContent = text;
@@ -346,46 +440,49 @@ async function storePresets(text, selected) {
 }
 
 function putPreset(preset, text) {
-    const index = presets.findIndex(existing => sameName(existing.name, preset.name));
-    if (index >= 0) presets[index] = preset; else presets.push(preset);
-    presets.sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
-    return storePresets(text, preset.name);
+    const clean = {...preset, shared: false};
+    const index = presets.findIndex(existing => !existing.shared && sameName(existing.name, clean.name));
+    if (index >= 0) presets[index] = clean; else presets.push(clean);
+    presets.sort((a, b) => Number(Boolean(a.shared)) - Number(Boolean(b.shared)) || a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
+    return storePresets(text, clean.name);
 }
 
 $("#preset-store").addEventListener("click", () => {
     const name = presetName.value.trim();
     if (!name) { presetStatus.textContent = "Type a name for the preset."; return; }
     const save = () => { activePreset = name; putPreset({name, settings: pick(settings)}, "Saved preset " + name + "."); };
-    if (findPreset(name)) askPreset("Replace preset " + findPreset(name).name + " with the current settings?", save);
+    const existing = findPersonalPreset(name);
+    if (existing) askPreset("Replace preset " + existing.name + " with the current settings?", save);
     else save();
 });
 $("#preset-load").addEventListener("click", () => {
-    const preset = findPreset(presetList.value);
+    const preset = selectedPreset();
     if (!preset) return;
     // Settings that decide what the scan finds: a preset that changes them rescans when Settings is closed.
-    const scanKeys = ["IncludeSubassemblies", "AllConfigurations", "FindOtherDrawings", "PlateFlats", "LibraryFolders"];
+    const scanKeys = ["IncludeSubassemblies", "AllConfigurations", "FindOtherDrawings", "DrawingFolders", "DrawingSubfolders", "PlateFlats", "LibraryFolders"];
     const same = (a, b) => Array.isArray(a) || Array.isArray(b) ? JSON.stringify(a ?? []) === JSON.stringify(b ?? []) : Boolean(a) === Boolean(b);
     if (scanKeys.some(key => !same(preset.settings[key], settings[key]))) rescanNeeded = true;
     Object.assign(settings, preset.settings);
     activePreset = preset.name;
     syncControls();
     update();
-    storePresets("Loaded preset " + preset.name + ".", preset.name);
+    storePresets("Loaded preset " + preset.name + (preset.shared ? " [Team]" : "") + ".", preset.shared ? "team:" + preset.name : preset.name);
 });
 $("#preset-rename").addEventListener("click", () => {
-    const preset = findPreset(presetList.value);
+    const preset = selectedPreset();
     const name = presetName.value.trim();
-    if (!preset || !name) { presetStatus.textContent = "Choose a preset and type its new name."; return; }
-    if (findPreset(name) && findPreset(name) !== preset) { presetStatus.textContent = "There's already a preset called " + name + "."; return; }
+    if (!preset || preset.shared || !name) { presetStatus.textContent = "Choose a personal preset and type its new name."; return; }
+    const conflict = findPersonalPreset(name);
+    if (conflict && conflict !== preset) { presetStatus.textContent = "There's already a preset called " + name + "."; return; }
     if (sameName(activePreset, preset.name)) activePreset = name;
     const old = preset.name;
     preset.name = name;
-    presets.sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
+    presets.sort((a, b) => Number(Boolean(a.shared)) - Number(Boolean(b.shared)) || a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
     storePresets("Renamed " + old + " to " + name + ".", name);
 });
 $("#preset-delete").addEventListener("click", () => {
-    const preset = findPreset(presetList.value);
-    if (!preset) return;
+    const preset = selectedPreset();
+    if (!preset || preset.shared) return;
     askPreset("Delete preset " + preset.name + "?", () => {
         presets = presets.filter(existing => existing !== preset);
         if (sameName(activePreset, preset.name)) activePreset = "";
@@ -395,9 +492,9 @@ $("#preset-delete").addEventListener("click", () => {
     $("#preset-confirm-yes").textContent = "Delete";
 });
 $("#preset-export").addEventListener("click", async () => {
-    const preset = findPreset(presetList.value);
+    const preset = selectedPreset();
     if (!preset) return;
-    const message = await run("presetExport", {PresetName: preset.name, PresetJson: JSON.stringify(preset, null, 2)}, "");
+    const message = await run("presetExport", {PresetName: preset.name, PresetJson: JSON.stringify({name: preset.name, settings: preset.settings}, null, 2)}, "");
     if (message?.message) presetStatus.textContent = message.message;
 });
 $("#preset-import").addEventListener("click", async () => {
@@ -407,9 +504,32 @@ $("#preset-import").addEventListener("click", async () => {
     try { preset = validatePreset(JSON.parse(message.text)); } catch { preset = null; }
     if (!preset) { presetStatus.textContent = message.file + " isn't an Export preset."; return; }
     const add = () => putPreset(preset, "Imported preset " + preset.name + ".");
-    if (findPreset(preset.name)) {
-        askPreset("Replace preset " + findPreset(preset.name).name + " with the one in " + message.file + "?", add);
+    if (findPersonalPreset(preset.name)) {
+        askPreset("Replace preset " + findPersonalPreset(preset.name).name + " with the one in " + message.file + "?", add);
         $("#preset-confirm-yes").textContent = "Replace";
     } else add();
 });
 for (const id of ["#preset-store", "#preset-rename"]) $(id).addEventListener("click", () => { $("#preset-confirm-yes").textContent = "Replace"; });
+
+async function reloadTeamPresets(folder) {
+    settings.TeamPresetsFolder = (folder ?? "").trim().replace(/[\\/]+$/, "");
+    $("#team-presets-folder").value = settings.TeamPresetsFolder;
+    const reply = await run("teamPresets", {}, "");
+    if (reply?.type === "teamPresets" && Array.isArray(reply.presets)) {
+        presets = reply.presets.map(validatePreset).filter(Boolean);
+        presets.sort((a, b) => Number(Boolean(a.shared)) - Number(Boolean(b.shared)) || a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
+        const count = presets.filter(p => p.shared).length;
+        presetStatus.textContent = settings.TeamPresetsFolder
+            ? (count ? "Loaded " + count + (count === 1 ? " team preset." : " team presets.") : "No preset files found in that folder.")
+            : "Cleared team presets folder.";
+    }
+    renderPresets();
+    update();
+}
+$("#browse-team-presets").addEventListener("click", async () => {
+    const chosen = await run("browse", {Folder: settings.TeamPresetsFolder || scan.documentFolder, Purpose: "teamPresets"}, "");
+    if (chosen?.type !== "folder" || !chosen.path) return;
+    await reloadTeamPresets(chosen.path);
+});
+$("#clear-team-presets").addEventListener("click", () => reloadTeamPresets(""));
+$("#team-presets-folder").addEventListener("change", () => reloadTeamPresets($("#team-presets-folder").value));

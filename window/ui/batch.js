@@ -81,13 +81,20 @@ $("#batch-stop").addEventListener("click", () => {
     $("#batch-status").textContent = "Stopping after the document being exported...";
 });
 
-$("#batch-start").addEventListener("click", runBatch);
+$("#batch-start").addEventListener("click", () => runBatch());
+$("#batch-save-confirm-save").addEventListener("click", () => runBatch("save"));
+$("#batch-save-confirm-skip").addEventListener("click", () => runBatch("skip"));
+$("#batch-save-confirm-cancel").addEventListener("click", () => {
+    $("#batch-save-confirm").hidden = true;
+    $("#batch-status").textContent = "Batch export canceled. Nothing was saved.";
+});
 
 // One document after another: in background mode, enqueue file paths directly for the worker so each document is
 // opened and scanned once out of sight; in foreground mode, scan and export each document in the user's SolidWorks.
-async function runBatch() {
+async function runBatch(savePolicy = "") {
     const queue = batchQueue();
     if (!queue.length || batchRunning || busy) return;
+    $("#batch-save-confirm").hidden = true;
     batchRunning = true;
     batchStopping = false;
     $("#batch-stop").disabled = false;
@@ -104,9 +111,14 @@ async function runBatch() {
 
     if (!settings.ExportInMySolidWorks) {
         const paths = queue.map(item => item.path || item.key);
-        const reply = await run("batchQueue", {Paths: paths, BuildQuantity: buildQuantity}, "Adding " + paths.length + (paths.length === 1 ? " document" : " documents") + " to the background exports...");
+        const reply = await run("batchQueue", {Paths: paths, BuildQuantity: buildQuantity, SavePolicy: savePolicy}, "Adding " + paths.length + (paths.length === 1 ? " document" : " documents") + " to the background exports...");
         batchRunning = false;
-        if (reply?.type === "batchQueued") {
+        if (reply?.type === "confirmSave") {
+            $("#batch-save-confirm-text").textContent = reply.message || "Some documents have unsaved changes. Background exports read what's saved on disk.";
+            $("#batch-save-confirm").hidden = false;
+            $("#batch-save-confirm-save").focus();
+            $("#batch-status").textContent = "Choose whether to save modified documents before exporting.";
+        } else if (reply?.type === "batchQueued") {
             const byIndex = reply.results ?? [];
             for (let index = 0; index < queue.length; index++) {
                 const one = byIndex[index];

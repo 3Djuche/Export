@@ -41,9 +41,10 @@ let componentIndex = new Map();
 // Settings a preset keeps: everything except the window's look.
 const presetKeys = ["AssemblyFormats", "PartFormats", "SheetFormats", "BodyFormats", "NameTemplate", "FlatNameTemplate", "BodyNameTemplate", "OutputLocation", "OutputFolder", "Subfolder",
     "FolderPerFormat", "FlatGrouping", "Conflict", "StepAP", "DxfVersion", "FlatOptions", "UncheckToolbox", "UncheckExcluded",
-    "IncludeSubassemblies", "AllConfigurations", "OpenFolder", "DrawingFormats", "DrawingNameTemplate", "FindOtherDrawings", "LabelCombined", "BendStyling", "BendLayer", "BendColor", "BendLinetype", "BendLineweight",
-    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats", "LibraryFolders",
-    "CombinePdf", "CheckDxf"];
+    "IncludeSubassemblies", "AllConfigurations", "OpenFolder", "DrawingFormats", "DrawingNameTemplate", "FindOtherDrawings", "DrawingFolders", "DrawingSubfolders",
+    "LabelCombined", "BendStyling", "BendLayer", "BendColor", "BendLinetype", "BendLineweight",
+    "BendNotes", "BendNoteHeight", "BendNoteFormat", "ExportReport", "ExportManifest", "ExportZip", "FormatOptions", "FormatFolders", "PlateFlats", "LibraryFolders",
+    "CombinePdf", "PdfWatermark", "PdfWatermarkText", "CheckDxf"];
 
 function update() {
     planned = plan();

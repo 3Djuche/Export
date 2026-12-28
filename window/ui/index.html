@@ -16,6 +16,7 @@
     <button type="button" id="open-settings" class="icon-button" title="Settings" aria-label="Settings"><svg class="tb-icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </header>
   <div id="confirm" class="banner" hidden><span id="confirm-text"></span><button type="button" id="confirm-yes">Switch</button><button type="button" id="confirm-no">Cancel</button></div>
+  <div id="save-confirm" class="banner" hidden><span id="save-confirm-text"></span><button type="button" id="save-confirm-save" class="primary">Save &amp; Export</button><button type="button" id="save-confirm-skip">Export last saved</button><button type="button" id="save-confirm-cancel">Cancel</button></div>
 
   <div class="filters">
     <div id="kind-filters" class="segmented" role="group" aria-label="Show"></div>
@@ -155,17 +156,18 @@
     <button id="stop-export" type="button" hidden title="Finish the file being written, then stop">Stop</button>
     <button id="cancel" type="button">Close</button>
     <label class="check skip-unchanged" title="Leave files that would come out the same: still there, and nothing they're made from (the part, or for an assembly's own files every file in it) saved since, with the same bend, DXF and format settings. A row whose files are all unchanged isn't opened."><input type="checkbox" id="skip-unchanged"> Skip unchanged</label>
-    <select id="export-when" aria-label="When to export" title="When to export: now, or at a later hour, in the background (the computer is woken if it's asleep). Changed documents are saved when you click Export."><option value="now">Now</option></select>
+    <select id="export-when" aria-label="When to export" title="When to export: now, or at a later hour, in the background (the computer is woken if it's asleep)."><option value="now">Now</option></select>
     <select id="export-repeat" hidden aria-label="Repeat" title="Run this export again at the same time: every day, every weekday (Monday to Friday) or every week, until you remove it on the Exports page. With Skip unchanged on, only what's changed is exported again."><option value="">Once</option><option value="daily">Every day</option><option value="weekdays">Every weekday</option><option value="weekly">Every week</option></select>
-    <button id="export" type="button" class="primary" disabled title="Export these files now, in a SolidWorks of its own out of sight, so yours stays free. Changed documents are saved first.">Export</button>
+    <button id="export" type="button" class="primary" disabled title="Export these files now, in a SolidWorks of its own out of sight, so yours stays free.">Export</button>
   </footer>
 </div>
 
 <section id="batch-panel" class="page" hidden aria-labelledby="batch-title">
   <header class="toolbar"><h2 id="batch-title">Batch export</h2><span class="spacer"></span><button type="button" id="close-batch">Back</button></header>
+  <div id="batch-save-confirm" class="banner" hidden><span id="batch-save-confirm-text"></span><button type="button" id="batch-save-confirm-save" class="primary">Save &amp; Export</button><button type="button" id="batch-save-confirm-skip">Export last saved</button><button type="button" id="batch-save-confirm-cancel">Cancel</button></div>
   <div class="settings-content">
     <div class="settings-group">
-      <p class="hint">Each document is scanned in turn, with the formats rows start with (Settings), and the file names, folders, build quantity, report and zip set in the main window, and added to the exports, which run one after another in the background (changed documents are saved first). Choices made in a document's own rows aren't used. Files that weren't open are opened, and closed again after.</p>
+      <p class="hint">Each document is scanned in turn, with the formats rows start with (Settings), and the file names, folders, build quantity, report and zip set in the main window, and added to the exports, which run one after another in the background. Choices made in a document's own rows aren't used. Files that weren't open are opened, and closed again after.</p>
       <fieldset>
         <legend>Open in SolidWorks</legend>
         <div id="batch-open" class="batch-list"></div>
@@ -255,9 +257,9 @@
         </fieldset>
         <fieldset id="format-options-set">
           <legend>3D format options</legend>
-          <p class="hint">Each starts at SolidWorks' own setting (Tools &gt; Options &gt; System Options &gt; Export). One you choose here is used for Auto Export's files only; SolidWorks' setting is put back afterwards.</p>
+          <p class="hint">Each starts at SolidWorks' own setting (Tools &gt; Options &gt; System Options &gt; Export). One you choose here is used for Export's files only; SolidWorks' setting is put back afterwards.</p>
           <div id="format-options" class="format-options"></div>
-          <p id="format-options-none" class="hint" hidden>This SolidWorks didn't offer its export options to Auto Export, so its own settings are used.</p>
+          <p id="format-options-none" class="hint" hidden>This SolidWorks didn't offer its export options to Export, so its own settings are used.</p>
         </fieldset>
         <fieldset>
           <legend>Flat patterns (DXF and DWG)</legend>
@@ -395,11 +397,22 @@
           <label class="check"><input type="checkbox" id="uncheck-excluded"> Leave components excluded from the bill of materials unchecked</label>
           <label class="check"><input type="checkbox" id="find-other-drawings"> Find drawings with other names too (checks every drawing in each model's folder, which is slower)</label>
           <p class="hint">Each model's drawing is found beside it, under the same name, as SolidWorks names drawings, and only when the drawing really shows that model.</p>
+          <span>Additional drawing search folders (absolute, or relative to each model like <code>..\Drawings</code>)</span>
+          <ul id="drawing-folders" class="folder-list"></ul>
+          <p id="drawing-folders-none" class="hint sub-option">No extra drawing folders configured.</p>
+          <div class="field-row sub-option">
+            <input id="drawing-folder-input" spellcheck="false" autocomplete="off" placeholder="..\Drawings or C:\Vault\Drawings" aria-label="Drawing search folder">
+            <button type="button" id="add-drawing-folder-text">Add</button>
+            <button type="button" id="browse-drawing-folder">Browse...</button>
+          </div>
+          <label class="check sub-option"><input type="checkbox" id="drawing-subfolders"> Search subfolders of additional drawing folders</label>
           <p class="hint">Suppressed components and envelopes are never listed.</p>
         </fieldset>
         <fieldset>
           <legend>Where exports run</legend>
           <label class="check"><input type="checkbox" id="export-in-my-solidworks"> Export in my SolidWorks instead of in the background</label>
+          <label class="check"><input type="checkbox" id="auto-save-before-export"> Auto-save modified documents before background export (skip confirmation)</label>
+          <label class="check"><input type="checkbox" id="keep-pdm-addin"> Keep SOLIDWORKS PDM add-in loaded in background exports (for vault-managed files)</label>
           <label class="check"><input type="checkbox" id="use-export-cache"> Reuse cached exports for unchanged parts across folders</label>
           <div class="field-row sub-option">
             <label for="background-workers">Background workers</label>
@@ -410,14 +423,21 @@
               <option value="4">4 (maximum)</option>
             </select>
           </div>
-          <p class="hint">Off (best): exports run in SolidWorks instance(s) of their own, out of sight, so yours stays free and a crash there costs you nothing; changed documents are saved first. Using 2 workers splits large assemblies across two background SolidWorks instances in parallel. On: your SolidWorks is busy until the export finishes, and nothing is saved for it. An export set for later always runs in the background.</p>
+          <p class="hint">Off (best): exports run in SolidWorks instance(s) of their own, out of sight, so yours stays free and a crash there costs you nothing. Modified documents ask for confirmation before saving unless auto-save is checked above. More than 1 worker splits large assemblies across parallel SolidWorks instances (note: network/floating licenses may require extra seats). On: your SolidWorks is busy until the export finishes, and nothing is saved for it. An export set for later always runs in the background.</p>
         </fieldset>
         <fieldset>
           <legend>After exporting</legend>
           <label class="check"><input type="checkbox" id="open-folder-after"> Open the export folder</label>
           <label class="check"><input type="checkbox" id="export-report"> Write a report of what was exported (a CSV file: file, quantity, material, thickness, size)</label>
+          <label class="check"><input type="checkbox" id="export-manifest"> Write a structured JSON manifest (paths, SHA-256 hashes, quantities, laser checks — for RRay PDM, CAM, or ERP)</label>
           <label class="check"><input type="checkbox" id="export-zip"> Zip the exported files, ready to send</label>
           <label class="check"><input type="checkbox" id="combine-pdf"> Put the drawings' PDFs in one PDF instead of one each, in the list's order, with a bookmark for each drawing</label>
+          <label class="check"><input type="checkbox" id="pdf-watermark"> Stamp a watermark across exported drawing PDFs</label>
+          <div class="field-row sub-option">
+            <label for="pdf-watermark-text">Watermark</label>
+            <input id="pdf-watermark-text" spellcheck="false" autocomplete="off" placeholder="PRELIMINARY - {date}" aria-label="PDF watermark text">
+          </div>
+          <p class="hint sub-option">Fields: <code>{rev}</code>, <code>{date}</code>, <code>{name}</code>, <code>{config}</code>, <code>{description}</code>, <code>{prop:Name}</code>. Applied to individual drawing PDFs and carried into the combined PDF.</p>
           <p class="hint">The report and the zip are named after the document and go in the folder that holds everything exported; the drawings' PDF goes beside the drawings (<code>&lt;document&gt; drawings.pdf</code>).</p>
           <label class="check"><input type="checkbox" id="check-dxf"> Check flat-pattern DXFs before the laser: outlines that don't close, lines or arcs drawn twice, tiny stray pieces</label>
           <p class="hint">Bend lines, bend notes and labels are left out of the check, as a cutting program would leave them out. What it finds goes with the file's result and in the report.</p>
@@ -466,7 +486,7 @@
           <label class="check"><input id="part-colors" type="checkbox"> Use the part's SolidWorks colors</label>
           <p class="hint">Bodies are shown in 3D. Parts and assemblies show the preview saved in their file.</p>
         </fieldset>
-        <p class="hint">The first time Auto Export opens, it uses Auto Cut List's theme, font and preview settings if that add-in is installed.</p>
+        <p class="hint">The first time Export opens, it uses CutList's theme, font and preview settings if that add-in is installed.</p>
       </div>
       <div class="settings-group" data-settings-page="presets" hidden>
         <p id="preset-active" class="hint"></p>
@@ -493,6 +513,15 @@
           </div>
           <output id="preset-status" role="status"></output>
         </fieldset>
+        <fieldset>
+          <legend>Team presets folder (read-only)</legend>
+          <p class="hint">Point to a shared or synced folder containing exported preset <code>.json</code> files. Shared presets appear in the list above marked <code>[Team]</code> and can be loaded by everyone without overwriting the shared files.</p>
+          <div class="field-row">
+            <input id="team-presets-folder" spellcheck="false" autocomplete="off" placeholder="No team presets folder set" aria-label="Team presets folder">
+            <button type="button" id="browse-team-presets">Browse...</button>
+            <button type="button" id="clear-team-presets">Clear</button>
+          </div>
+        </fieldset>
       </div>
       <div class="settings-group" data-settings-page="reference" hidden>
         <fieldset>
@@ -504,7 +533,7 @@
               <tr><td><code>{config}</code></td><td>The configuration exported</td></tr>
               <tr><td><code>{qty}</code></td><td>How many the scanned assembly uses (for a body or flat pattern, times the bodies in its cut-list item)</td></tr>
               <tr><td><code>{material}</code></td><td>The material assigned in SolidWorks</td></tr>
-              <tr><td><code>{description}</code></td><td>The Description property (for a body or flat pattern, its cut-list item's, as Auto Cut List writes it)</td></tr>
+              <tr><td><code>{description}</code></td><td>The Description property (for a body or flat pattern, its cut-list item's, as CutList writes it)</td></tr>
               <tr><td><code>{rev}</code></td><td>The Revision property (or Rev), from the cut-list item, part or drawing's model</td></tr>
               <tr><td><code>{date}</code></td><td>Today's date, as 2026-11-22</td></tr>
               <tr><td><code>{prop:Name}</code></td><td>Any custom property, for example <code>{prop:Part Number}</code> or <code>{prop:Revision}</code></td></tr>
@@ -529,7 +558,7 @@
       </div>
     </div>
   </div>
-  <footer class="statusbar"><div class="messages"><output id="save-status" role="status"></output></div><button id="save" type="button" class="primary" disabled>Save settings</button></footer>
+  <footer class="statusbar"><div class="messages"><output id="save-status" role="status"></output></div><button id="save-diagnostics" type="button" title="Save logs, settings, and recent export summaries into a zip for troubleshooting">Save diagnostics zip...</button><button id="save" type="button" class="primary" disabled>Save settings</button></footer>
 </section>
 
 </body>

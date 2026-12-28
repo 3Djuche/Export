@@ -85,6 +85,15 @@ static partial class AddInTests
         Test("export cache reuses unchanged exports across folders and prunes oldest entries", ExportCacheRoundTripAndPrune);
         Test("direct DXF writer computes CCW arcs and writes laser-clean DXFs with bend lines and notes", DirectDxfArcsAndWriter);
         Test("efficiency settings default cleanly, FastStep updates stamps, and plates skip sheet flatten", FastStepAndEfficiencySettings);
+        Test("unsaved document confirmation policy defaults to asking and formats clear prompts", SaveConfirmationPolicy);
+        Test("drawing search roots resolve sibling, relative, absolute, and subfolder paths safely", DrawingSearchFoldersTest);
+        Test("PDF watermarking stamps every page, expands tokens, and stays combinable", PdfWatermarkTest);
+        Test("background worker keeps PDM when requested and classifies startup license dialogs", PdmAndStartupDialogGuardrails);
+        Test("team presets load read-only from a shared folder and diagnostics zip bundles logs and metadata", TeamPresetsAndDiagnosticsZip);
+        Test("export manifest writes schema v1 JSON with SHA-256 hashes, relative paths, and laser checks", WritesManifest);
+        Test("headless PDM job spec merges preset + overrides, forces manifest/laser gate, and validates inputs", HeadlessJobSpecAndPresets);
+        Test("headless DrawingMap resolves vault drawings and expands {pdm:*} tokens in names and watermarks", HeadlessDrawingMapAndPdmTokens);
+        Test("headless outcome evaluator enforces FailOnLaserCheck release gate and writes enriched manifest", HeadlessOutcomeGateAndManifest);
 
         Console.WriteLine();
         Console.WriteLine(passes + " passed, " + failures + " failed.");

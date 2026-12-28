@@ -81,6 +81,17 @@ test("with the report on, each file's details go with the export", async () => {
     assert.deepEqual(exportRequest.Report[step].slice(0, 3), ["3D", "STEP", "Bracket"]);
 });
 
+test("with ExportManifest on, each file's details go with the export even when ExportReport is off", async () => {
+    let exportRequest;
+    const app = await openWindow({scan: scanOf(assembly()), settings: {ExportReport: false, ExportManifest: true},
+        respond: message => { if (message.Action === "export") exportRequest = message; return null; }});
+    assert.equal(app.$("#export-manifest").checked, true);
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(exportRequest.Settings.ExportManifest, true);
+    assert.equal(exportRequest.Report.length, exportRequest.Outputs.length);
+});
+
 test("a batch in the background adds each document to the exports directly", async () => {
     const bracket = scanOf([row("Bracket", {top: true})]);
     const app = await openWindow({scan: bracket, respond: message => {
@@ -430,4 +441,88 @@ test("a finished export with failures offers Retry failed, which starts just tho
     assert.match(app.$("#exports-status").textContent, /Trying 2 files from Frame\.SLDASM again/);
     assert.match(app.$("#exports-jobs").textContent, /Next\. 2 files/);
     app.$("#close-exports").click();
+});
+
+test("background export asks before saving modified documents and supports Save & Export, Export last saved, and Cancel", async () => {
+    const requests = [];
+    const app = await openWindow({scan: scanOf(assembly()), respond: message => {
+        if (message.Action !== "export") return null;
+        requests.push(message);
+        if (!message.SavePolicy) {
+            return {type: "confirmSave", files: ["Bracket.SLDPRT"],
+                message: "Bracket.SLDPRT has unsaved changes. Background exports read what's saved on disk."};
+        }
+        return {type: "queued", id: "job-save-1", later: false,
+            message: message.SavePolicy === "save" ? "Saved Bracket.SLDPRT. Exporting in the background." : "Bracket.SLDPRT wasn't saved, so the background export uses what's on disk."};
+    }});
+    assert.equal(app.$("#auto-save-before-export").checked, false);
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].SavePolicy, "");
+    assert.equal(app.$("#save-confirm").hidden, false);
+    assert.match(app.$("#save-confirm-text").textContent, /Bracket\.SLDPRT has unsaved changes/);
+
+    app.$("#save-confirm-cancel").click();
+    assert.equal(app.$("#save-confirm").hidden, true);
+    assert.match(app.$("#host-status").textContent, /Export canceled\. Nothing was saved\./);
+
+    app.$("#export").click();
+    await app.tick();
+    assert.equal(app.$("#save-confirm").hidden, false);
+    app.$("#save-confirm-skip").click();
+    await app.tick();
+    assert.equal(app.$("#save-confirm").hidden, true);
+    assert.equal(requests.at(-1).SavePolicy, "skip");
+    assert.match(app.$("#host-status").textContent, /uses what's on disk/);
+
+    app.push({type: "finished", push: true, id: "job-save-1", answer: {type: "exported", ok: true, message: "Done.", folder: "C:\\Jobs\\Exports", results: []}});
+    await app.tick();
+
+    app.$("#export").click();
+    await app.tick();
+    app.$("#save-confirm-save").click();
+    await app.tick();
+    assert.equal(requests.at(-1).SavePolicy, "save");
+    assert.match(app.$("#host-status").textContent, /Saved Bracket\.SLDPRT/);
+});
+
+test("batch export in the background asks before saving modified documents and honors AutoSaveBeforeExport setting", async () => {
+    const bracket = scanOf([row("Bracket", {top: true})]);
+    const batchRequests = [];
+    const app = await openWindow({scan: bracket, respond: message => {
+        if (message.Action !== "batchQueue") return null;
+        batchRequests.push(message);
+        if (!message.SavePolicy && !message.Settings.AutoSaveBeforeExport) {
+            return {type: "confirmSave", files: ["Bracket.SLDPRT"],
+                message: "Bracket.SLDPRT has unsaved changes. Background exports read what's saved on disk."};
+        }
+        return {type: "batchQueued", added: 1,
+            results: [{path: message.Paths[0], title: "Bracket.SLDPRT", ok: true, id: "1"}],
+            message: "1 of 1 document added to the exports."};
+    }});
+    app.push({type: "documents", push: true, documents: [{key: "C:\\Jobs\\Bracket.SLDPRT", title: "Bracket.SLDPRT", kind: "part"}], document: "C:\\Jobs\\Bracket.SLDPRT"});
+    await app.tick();
+    app.$("#open-batch").click();
+    const box = app.$$("#batch-open input")[0];
+    box.checked = true;
+    app.fire(box, "change");
+    app.$("#batch-start").click();
+    await app.tick();
+    assert.equal(app.$("#batch-save-confirm").hidden, false);
+    assert.equal(batchRequests[0].SavePolicy, "");
+
+    app.$("#batch-save-confirm-save").click();
+    await app.tick();
+    assert.equal(app.$("#batch-save-confirm").hidden, true);
+    assert.equal(batchRequests[1].SavePolicy, "save");
+    assert.match(app.$("#batch-status").textContent, /1 of 1 document added to the exports/);
+
+    app.$("#close-batch").click();
+    app.toggle(app.$("#auto-save-before-export"), true);
+    app.$("#open-batch").click();
+    app.$("#batch-start").click();
+    await app.tick();
+    assert.equal(app.$("#batch-save-confirm").hidden, true);
+    assert.equal(batchRequests[2].Settings.AutoSaveBeforeExport, true);
 });

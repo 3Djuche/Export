@@ -15,7 +15,7 @@ foreach ($name in 'sldworks', 'swconst', 'swpublished') {
     if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $bin -Force }
 }
 $exe = Join-Path $bin 'AddInTests.exe'
-& $compiler /nologo /platform:x64 "/out:$exe" /reference:System.Xml.Linq.dll /reference:System.Xml.dll (Get-ChildItem -LiteralPath (Join-Path $root 'tests\addin') -Filter '*.cs' -File | ForEach-Object FullName)
+& $compiler /nologo /platform:x64 "/out:$exe" /reference:System.Xml.Linq.dll /reference:System.Xml.dll /reference:System.IO.Compression.dll (Get-ChildItem -LiteralPath (Join-Path $root 'tests\addin') -Filter '*.cs' -File | ForEach-Object FullName)
 if ($LASTEXITCODE) { throw 'The add-in tests could not be compiled.' }
 & $exe (Join-Path $bin 'RRay.Export.dll')
 $failed = [int]($LASTEXITCODE -ne 0)

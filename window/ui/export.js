@@ -15,11 +15,12 @@ function reportRow(output) {
 }
 
 // What an export asks the add-in for: each file, the build quantity, and the report's details when it's on.
-function exportRequest(outputs) {
+function exportRequest(outputs, savePolicy = "") {
     return {
         Outputs: outputs.map(output => ({Row: output.rowKey, Kind: output.kind, Format: output.format, Item: output.item, File: output.file})),
-        BuildQuantity: buildQuantity, Report: settings.ExportReport ? outputs.map(reportRow) : null, When: exportWhen(),
-        Repeat: exportWhen() === "now" ? "" : $("#export-repeat").value
+        BuildQuantity: buildQuantity, Report: (settings.ExportReport || settings.ExportManifest) ? outputs.map(reportRow) : null, When: exportWhen(),
+        Repeat: exportWhen() === "now" ? "" : $("#export-repeat").value,
+        SavePolicy: savePolicy
     };
 }
 
@@ -86,18 +87,25 @@ function applyExported(message, Outputs) {
     setHostStatus([message.message, message.warning].filter(Boolean).join(" "), !message.ok || Boolean(message.warning));
 }
 
-// Export: in a SolidWorks of its own in the background (changed documents saved first), followed here until it's
-// done; or, with Settings > Where exports run, in the user's SolidWorks, which is busy until it's done.
-async function exportFiles() {
+function clearSaveConfirm() {
+    $("#save-confirm").hidden = true;
+}
+
+// Export: in a SolidWorks of its own in the background (asking before saving modified documents unless auto-save
+// is on), followed here until it's done; or, with Settings > Where exports run, in the user's SolidWorks, which
+// is busy until it's done.
+async function exportFiles(savePolicy = "") {
     if (busy) return;
+    clearSaveConfirm();
     planned = plan();
     if (planned.errors.length || !planned.outputs.length) { update(); return; }
     const outputs = planned.outputs;
-    const request = exportRequest(outputs);
+    const request = exportRequest(outputs, savePolicy);
     const Outputs = request.Outputs;
     const count = outputs.length + (outputs.length === 1 ? " file" : " files");
     const later = request.When !== "now";
     const inMine = Boolean(settings.ExportInMySolidWorks) && !later;
+    const saving = savePolicy === "save" || (!savePolicy && Boolean(settings.AutoSaveBeforeExport));
     const progress = $("#progress");
     progress.max = outputs.length;
     progress.value = 0;
@@ -106,9 +114,14 @@ async function exportFiles() {
     try {
         message = await run("export", request, inMine
             ? "Exporting " + count + "... SolidWorks is busy until it finishes."
-            : later ? "Saving what's changed and setting " + count + " to export at " + whenLabel() + "..."
-            : "Saving what's changed and starting the export of " + count + " in the background...");
-        if (message?.type === "exported") {
+            : later ? (saving ? "Saving changes and setting " : "Setting ") + count + " to export at " + whenLabel() + "..."
+            : (saving ? "Saving changes and starting the export of " : "Starting the export of ") + count + " in the background...");
+        if (message?.type === "confirmSave") {
+            $("#save-confirm-text").textContent = message.message || "Some documents have unsaved changes. Background exports read what's saved on disk.";
+            $("#save-confirm").hidden = false;
+            $("#save-confirm-save").focus();
+            setHostStatus("Choose whether to save modified documents before exporting.");
+        } else if (message?.type === "exported") {
             applyExported(message, Outputs);
             savedSettings = JSON.stringify(settings);
         } else if (message?.type === "queued" && message.later) {
@@ -142,6 +155,9 @@ function finishFollowed(message) {
 }
 
 $("#export").addEventListener("click", () => exportFiles());
+$("#save-confirm-save").addEventListener("click", () => exportFiles("save"));
+$("#save-confirm-skip").addEventListener("click", () => exportFiles("skip"));
+$("#save-confirm-cancel").addEventListener("click", () => { clearSaveConfirm(); setHostStatus("Export canceled. Nothing was saved."); });
 $("#skip-unchanged").addEventListener("change", () => { settings.SkipUnchanged = $("#skip-unchanged").checked; update(); });
 // The hours move on: the list is brought up to date when it's opened, and the button says the time chosen.
 for (const event of ["focus", "pointerdown", "keydown"]) $("#export-when").addEventListener(event, () => { if (!busy) renderWhen(); });
@@ -271,6 +287,8 @@ function syncControls() {
     for (const box of $$("#defaults-body input, #defaults-drawings input"))
         box.checked = splitKeys(settings[kindFor(box.dataset.kind).setting]).includes(box.dataset.format);
     $("#find-other-drawings").checked = Boolean(settings.FindOtherDrawings);
+    renderDrawingFolders();
+    $("#drawing-subfolders").checked = Boolean(settings.DrawingSubfolders);
     for (const [selector, key] of Object.entries(textSettings)) if ($(selector).value !== (settings[key] ?? "")) $(selector).value = settings[key] ?? "";
     $("#output-location").value = settings.OutputLocation;
     $("#all-configurations").checked = Boolean(settings.AllConfigurations);
@@ -289,6 +307,10 @@ function syncControls() {
     $("#uncheck-excluded").checked = Boolean(settings.UncheckExcluded);
     $("#open-folder-after").checked = Boolean(settings.OpenFolder);
     $("#export-in-my-solidworks").checked = Boolean(settings.ExportInMySolidWorks);
+    $("#auto-save-before-export").checked = Boolean(settings.AutoSaveBeforeExport);
+    $("#auto-save-before-export").disabled = Boolean(settings.ExportInMySolidWorks);
+    $("#keep-pdm-addin").checked = Boolean(settings.KeepPdmAddIn);
+    $("#keep-pdm-addin").disabled = Boolean(settings.ExportInMySolidWorks);
     $("#use-export-cache").checked = settings.UseExportCache !== false;
     const workers = Math.max(1, Math.min(4, Number(settings.BackgroundWorkers) || 1));
     $("#background-workers").value = String(workers);
@@ -299,8 +321,13 @@ function syncControls() {
     $("#plate-flats").checked = Boolean(settings.PlateFlats);
     renderLibraryFolders();
     $("#export-report").checked = Boolean(settings.ExportReport);
+    $("#export-manifest").checked = Boolean(settings.ExportManifest);
     $("#export-zip").checked = Boolean(settings.ExportZip);
     $("#combine-pdf").checked = Boolean(settings.CombinePdf);
+    $("#pdf-watermark").checked = Boolean(settings.PdfWatermark);
+    if (document.activeElement !== $("#pdf-watermark-text")) $("#pdf-watermark-text").value = settings.PdfWatermarkText ?? "";
+    $("#pdf-watermark-text").disabled = !settings.PdfWatermark;
+    if (document.activeElement !== $("#team-presets-folder")) $("#team-presets-folder").value = settings.TeamPresetsFolder ?? "";
     $("#check-dxf").checked = settings.CheckDxf !== false;
     $("#notify-done").checked = settings.NotifyWhenDone !== false;
     for (const select of $$("[data-format-option]")) {

@@ -95,6 +95,10 @@ namespace RRay.Export
             internal Func<int, bool> ShouldStopAfterParts;
             // Number of distinct rows processed in the last ExportFiles call.
             internal int LastRowsProcessed;
+            // Optional external PDM metadata (e.g. Revision, State, EcoNumber) supplied by RRay PDM for {pdm:*} tokens.
+            internal Dictionary<string, string> ExternalMetadata;
+            // Optional pre-resolved drawing index (model path -> drawing paths) supplied by RRay PDM.
+            internal Dictionary<string, List<string>> DrawingMap;
 
             public void Focus()
             {
@@ -167,7 +171,7 @@ namespace RRay.Export
                 // The export options this SolidWorks offers (FormatOptions.cs).
                 formatOptions = SafeFormatOptions(),
                 drawingFormats = DrawingFormats.Select(format => new { key = format.Key, name = format.Name, extension = format.PartExtension, folder = format.Folder }),
-                presets = PresetStore.Load(),
+                presets = PresetStore.Load(settings.TeamPresetsFolder),
                 activePreset = PresetStore.Active(),
                 scan
             });

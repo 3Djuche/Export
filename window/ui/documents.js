@@ -82,6 +82,7 @@ function renderDocuments() {
 
 function selectDocument(key) {
     clearConfirm();
+    clearSaveConfirm();
     return run("selectDocument", {DocumentKey: key}, "Scanning...");
 }
 

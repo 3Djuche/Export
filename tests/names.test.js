@@ -204,3 +204,12 @@ test("the build quantity multiplies every quantity, and goes to the add-in", asy
     assert.equal(exportRequest.BuildQuantity, 5);
     assert.equal(exportRequest.Report, null);
 });
+
+test("{pdm:...} tokens are accepted in templates and resolve when PDM metadata is present", async () => {
+    const app = await openWindow({scan: scanOf([row("Bracket", {top: true, pdmMetadata: {Revision: "B", State: "Released"}})])});
+    app.type(app.$("#name-template"), "{name}_REV-{pdm:Revision}_{pdm:EcoNumber}");
+    assert.equal(app.$("#name-template").classList.contains("invalid"), false);
+    assert.equal(app.$("#status").textContent, "");
+    // Present PDM token fills in; missing PDM token drops cleanly with its separator.
+    assert.deepEqual(app.files("Bracket"), ["Bracket_REV-B.step"]);
+});

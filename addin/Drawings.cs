@@ -33,18 +33,152 @@ namespace RRay.Export
             public string Problem = "";
         }
 
-        // SolidWorks doesn't record which drawings show a model, so they're looked for beside it: the drawing with
-        // the model's name (SolidWorks' own naming), and, when asked, any other drawing in the same folder. A drawing
-        // counts when SolidWorks says it references the model's file (or, if it can't say, when the names match).
-        private List<DrawingRow> FindDrawings(List<Row> rows, bool otherNames)
+        // Resolves the ordered, deduplicated list of existing directories to search for a model's drawings:
+        // always the model's own folder first, then each configured drawing folder (absolute, or relative to the model's folder).
+        internal static List<string> ResolveDrawingSearchFolders(string modelPath, IList<string> configuredFolders)
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string modelFolder = String.IsNullOrEmpty(modelPath) ? null : Path.GetDirectoryName(modelPath);
+            Action<string> addDir = dir => {
+                if (String.IsNullOrWhiteSpace(dir)) return;
+                try
+                {
+                    string full = Path.GetFullPath(dir).TrimEnd('\\', '/');
+                    if (full.Length > 0 && seen.Add(full) && Directory.Exists(full)) result.Add(full);
+                }
+                catch (Exception) { }
+            };
+            addDir(modelFolder);
+            if (configuredFolders != null)
+            {
+                foreach (var entry in configuredFolders)
+                {
+                    if (String.IsNullOrWhiteSpace(entry)) continue;
+                    string trimmed = entry.Trim();
+                    try
+                    {
+                        if (Path.IsPathRooted(trimmed)) addDir(trimmed);
+                        else if (!String.IsNullOrEmpty(modelFolder)) addDir(Path.Combine(modelFolder, trimmed));
+                    }
+                    catch (Exception) { }
+                }
+            }
+            return result;
+        }
+
+        // Lists .slddrw files under `folder` (optionally recursive, capped at `limit`), skipping SolidWorks ~$ temp files.
+        internal static string[] EnumerateDrawingsInFolder(string folder, bool subfolders, int limit = 500)
+        {
+            if (String.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return new string[0];
+            var found = new List<string>();
+            var pending = new Stack<string>();
+            pending.Push(folder);
+            while (pending.Count > 0 && found.Count < limit)
+            {
+                string current = pending.Pop();
+                try
+                {
+                    foreach (var file in Directory.GetFiles(current, "*.slddrw"))
+                    {
+                        if (Path.GetFileName(file).StartsWith("~$", StringComparison.Ordinal)) continue;
+                        found.Add(file);
+                        if (found.Count >= limit) break;
+                    }
+                    if (subfolders && found.Count < limit)
+                        foreach (var child in Directory.GetDirectories(current).OrderByDescending(name => name, StringComparer.OrdinalIgnoreCase))
+                            pending.Push(child);
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+            }
+            return found.ToArray();
+        }
+
+        // Builds DrawingRows directly from a pre-resolved map (model path or filename stem -> drawing paths) supplied
+        // by an external PDM index such as RRay PDM, bypassing slow filesystem scanning.
+        private static List<DrawingRow> DrawingsFromMap(List<Row> rows, Dictionary<string, List<string>> drawingMap)
+        {
+            var found = new Dictionary<string, DrawingRow>(StringComparer.OrdinalIgnoreCase);
+            if (rows == null || drawingMap == null || drawingMap.Count == 0) return new List<DrawingRow>();
+            var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in drawingMap)
+            {
+                if (String.IsNullOrWhiteSpace(pair.Key) || pair.Value == null) continue;
+                string key = pair.Key.Trim();
+                try { if (Path.IsPathRooted(key)) key = Path.GetFullPath(key); } catch (Exception) { }
+                map[key] = pair.Value;
+            }
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows)
+            {
+                if (row.Virtual || String.IsNullOrEmpty(row.Path) || !seen.Add(row.Path)) continue;
+                string fullModel = row.Path;
+                try { fullModel = Path.GetFullPath(row.Path); } catch (Exception) { }
+                List<string> paths = null;
+                if (!map.TryGetValue(fullModel, out paths))
+                    map.TryGetValue(Path.GetFileName(fullModel), out paths);
+                if (paths == null) map.TryGetValue(Path.GetFileNameWithoutExtension(fullModel), out paths);
+                if (paths == null) continue;
+                foreach (var raw in paths)
+                {
+                    if (String.IsNullOrWhiteSpace(raw) || !File.Exists(raw)) continue;
+                    string fullDrawing = Path.GetFullPath(raw);
+                    DrawingRow entry;
+                    if (!found.TryGetValue(fullDrawing, out entry))
+                    {
+                        entry = new DrawingRow {
+                            Key = fullDrawing.ToLowerInvariant() + "|drawing",
+                            Path = fullDrawing,
+                            Title = Path.GetFileName(fullDrawing),
+                            Name = Path.GetFileNameWithoutExtension(fullDrawing)
+                        };
+                        found[fullDrawing] = entry;
+                    }
+                    if (!entry.Models.Contains(row.Key)) entry.Models.Add(row.Key);
+                }
+            }
+            var order = rows.Select((row, index) => new { row.Key, index }).GroupBy(entry => entry.Key).ToDictionary(group => group.Key, group => group.First().index);
+            return found.Values.OrderBy(drawing => order[drawing.Models[0]]).ThenBy(drawing => drawing.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        // SolidWorks doesn't record which drawings show a model, so they're looked for beside it and in any configured
+        // drawing search folders: the drawing with the model's name (SolidWorks' own naming), and, when asked, any
+        // other drawing in those folders. A drawing counts when SolidWorks says it references the model's file (or, if
+        // it can't say, when the names match).
+        private List<DrawingRow> FindDrawings(List<Row> rows, bool otherNames, IList<string> drawingFolders = null, bool drawingSubfolders = false)
         {
             var found = new Dictionary<string, DrawingRow>(StringComparer.OrdinalIgnoreCase);
             var references = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            var folders = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            var folderDrawings = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            var subfolderByName = new Dictionary<string, Dictionary<string, List<string>>>(StringComparer.OrdinalIgnoreCase);
             Func<string, List<string>> referencesOf = drawing => {
                 List<string> list;
                 if (!references.TryGetValue(drawing, out list)) references[drawing] = list = DrawingReferences(drawing);
                 return list;
+            };
+            Func<string, bool, string[]> drawingsIn = (dir, recursive) => {
+                string key = (recursive ? "R|" : "F|") + dir;
+                string[] list;
+                if (!folderDrawings.TryGetValue(key, out list))
+                    folderDrawings[key] = list = EnumerateDrawingsInFolder(dir, recursive, 500);
+                return list;
+            };
+            Func<string, Dictionary<string, List<string>>> namedIndexIn = dir => {
+                Dictionary<string, List<string>> index;
+                if (!subfolderByName.TryGetValue(dir, out index))
+                {
+                    index = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var file in drawingsIn(dir, true))
+                    {
+                        string stem = Path.GetFileNameWithoutExtension(file);
+                        List<string> bucket;
+                        if (!index.TryGetValue(stem, out bucket)) index[stem] = bucket = new List<string>();
+                        bucket.Add(file);
+                    }
+                    subfolderByName[dir] = index;
+                }
+                return index;
             };
             Action<string, Row, string> add = (drawing, row, problem) => {
                 DrawingRow entry;
@@ -57,35 +191,39 @@ namespace RRay.Export
                 if (!entry.Models.Contains(row.Key)) entry.Models.Add(row.Key);
                 if (problem != null) entry.Problem = problem;
             };
+            Action<string, Row> checkNamed = (candidate, row) => {
+                if (!File.Exists(candidate)) return;
+                var list = referencesOf(candidate);
+                if (list.Count == 0)
+                    add(Path.GetFullPath(candidate), row, "SolidWorks couldn't say which model this drawing shows; it's listed because it has " +
+                        Path.GetFileName(row.Path) + "'s name. Check it before exporting.");
+                else if (list.Any(reference => Shows(reference, row.Path, candidate))) add(Path.GetFullPath(candidate), row, null);
+            };
             // Each file once, in its first configuration listed: a drawing shows the file, not one configuration.
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in rows)
             {
                 if (row.Virtual || String.IsNullOrEmpty(row.Path) || !File.Exists(row.Path) || !seen.Add(row.Path)) continue;
-                string folder = Path.GetDirectoryName(row.Path);
-                string named = Path.Combine(folder, Path.GetFileNameWithoutExtension(row.Path) + ".SLDDRW");
-                if (File.Exists(named))
+                string modelStem = Path.GetFileNameWithoutExtension(row.Path);
+                var searchDirs = ResolveDrawingSearchFolders(row.Path, drawingFolders);
+                for (int i = 0; i < searchDirs.Count; i++)
                 {
-                    var list = referencesOf(named);
-                    if (list.Count == 0)
-                        add(Path.GetFullPath(named), row, "SolidWorks couldn't say which model this drawing shows; it's listed because it has " +
-                            Path.GetFileName(row.Path) + "'s name. Check it before exporting.");
-                    else if (list.Any(reference => Shows(reference, row.Path, named))) add(Path.GetFullPath(named), row, null);
-                }
-                if (!otherNames) continue;
-                string[] drawings;
-                if (!folders.TryGetValue(folder, out drawings))
-                {
-                    try
+                    string folder = searchDirs[i];
+                    bool recurse = drawingSubfolders && i > 0;
+                    if (recurse)
                     {
-                        drawings = Directory.GetFiles(folder, "*.slddrw").Where(file => !Path.GetFileName(file).StartsWith("~$", StringComparison.Ordinal))
-                            .Take(500).ToArray();
+                        List<string> matches;
+                        if (namedIndexIn(folder).TryGetValue(modelStem, out matches))
+                            foreach (var match in matches) checkNamed(match, row);
                     }
-                    catch (Exception) { drawings = new string[0]; }
-                    folders[folder] = drawings;
+                    else
+                    {
+                        checkNamed(Path.Combine(folder, modelStem + ".SLDDRW"), row);
+                    }
+                    if (!otherNames) continue;
+                    foreach (var drawing in drawingsIn(folder, recurse))
+                        if (referencesOf(drawing).Any(reference => Shows(reference, row.Path, drawing))) add(Path.GetFullPath(drawing), row, null);
                 }
-                foreach (var drawing in drawings)
-                    if (referencesOf(drawing).Any(reference => Shows(reference, row.Path, drawing))) add(Path.GetFullPath(drawing), row, null);
             }
             // In the order of the rows they're listed under, then by name.
             var order = rows.Select((row, index) => new { row.Key, index }).GroupBy(entry => entry.Key).ToDictionary(group => group.Key, group => group.First().index);

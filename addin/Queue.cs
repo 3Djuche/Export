@@ -190,11 +190,12 @@ namespace RRay.Export
         }
         private static string JobFile(string id) { return Path.Combine(QueueFolder(), id + ".job.json"); }
 
-        // Adds the window's export to the list: to run now, or at `time`. Changed documents are saved first (the
-        // background SolidWorks exports what's on disk). Returns the job's id.
-        private string AddJob(Session current, Request message, ExportSettings settings, DateTime? time, List<string> notes)
+        // Adds the window's export to the list: to run now, or at `time`. Returns null (with dirtyTitles populated)
+        // when modified documents need confirmation before saving.
+        private string AddJob(Session current, Request message, ExportSettings settings, DateTime? time, List<string> notes, out List<string> dirtyTitles)
         {
-            var job = MakeJob(current, message, settings, notes);
+            var job = MakeJob(current, message, settings, notes, out dirtyTitles);
+            if (job == null) return null;
             job.RunAt = time == null ? "now" : time.Value.ToString(RunAtFormat, CultureInfo.InvariantCulture);
             job.Repeat = time == null ? null : RepeatOf(message.Repeat);
             if (time != null)
@@ -220,11 +221,14 @@ namespace RRay.Export
             return ExportNow(current, message, settings);
         }
 
-        // Export now: saved, added to the list to run now, and started; the window is told how it goes (FollowJob).
+        // Export now: confirmed/saved per policy, added to the list to run now, and started; the window is told how it goes (FollowJob).
         private object ExportNow(Session current, Request message, ExportSettings settings)
         {
             var notes = new List<string>();
-            string id = AddJob(current, message, settings, null, notes);
+            List<string> dirtyTitles;
+            string id = AddJob(current, message, settings, null, notes, out dirtyTitles);
+            if (id == null)
+                return new { type = "confirmSave", files = dirtyTitles ?? new List<string>(), message = FormatDirtyPrompt(dirtyTitles) };
             StartBackground(false);
             current.FollowingId = id;
             FollowJob(current, id);
@@ -235,11 +239,14 @@ namespace RRay.Export
             };
         }
 
-        // Export later: saved, and added to the list for `time`, which Windows is asked to start then.
+        // Export later: confirmed/saved per policy, and added to the list for `time`, which Windows is asked to start then.
         private object ExportLater(Session current, Request message, ExportSettings settings, DateTime time)
         {
             var notes = new List<string>();
-            string id = AddJob(current, message, settings, time, notes);
+            List<string> dirtyTitles;
+            string id = AddJob(current, message, settings, time, notes, out dirtyTitles);
+            if (id == null)
+                return new { type = "confirmSave", files = dirtyTitles ?? new List<string>(), message = FormatDirtyPrompt(dirtyTitles) };
             string warning = null;
             try { ScheduleExports(); }
             catch (Exception error)
@@ -259,27 +266,15 @@ namespace RRay.Export
 
         // Queues batch files directly for the background worker with Replan = true so each document is opened and
         // scanned once out of sight instead of first in the user's SolidWorks.
-        private object EnqueueBatchFiles(string[] paths, ExportSettings settings, int buildQuantity)
+        private object EnqueueBatchFiles(string[] paths, ExportSettings settings, int buildQuantity, string savePolicy = null)
         {
             var list = (paths ?? new string[0]).Where(p => !String.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (list.Count == 0) throw new InvalidOperationException("No documents were chosen for the batch export.");
-            string swExe = SolidWorksProgram(app == null ? null : app.GetExecutablePath());
-            int build = Math.Max(1, Math.Min(100000, buildQuantity));
-            bool includeDrawings = !String.IsNullOrWhiteSpace(settings.DrawingFormats);
-            var cleanSettings = settings.Clean();
-            var serializer = Serializer();
-            var queued = new List<object>();
+            var dirtyBatch = new List<KeyValuePair<IModelDoc2, string>>();
             var notes = new List<string>();
-            int added = 0;
-            Directory.CreateDirectory(QueueFolder());
             foreach (var rawPath in list)
             {
-                if (!File.Exists(rawPath))
-                {
-                    queued.Add(new { path = rawPath, title = Path.GetFileName(rawPath), ok = false, message = "File not found." });
-                    continue;
-                }
-                // Save if the document happens to be open with unsaved edits (unless read-only or only touched by cut-list scan).
+                if (!File.Exists(rawPath)) continue;
                 try
                 {
                     var openDoc = app == null ? null : app.GetOpenDocumentByName(rawPath) as IModelDoc2;
@@ -291,15 +286,62 @@ namespace RRay.Export
                             if (openDoc.IsOpenedReadOnly())
                                 notes.Add(title + " is open read-only, so its unsaved changes aren't in the export.");
                             else
-                            {
-                                int errors = 0, warnings = 0;
-                                if (!openDoc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
-                                    notes.Add("Couldn't save " + title + " (error " + errors + "); exporting what's on disk.");
-                            }
+                                dirtyBatch.Add(new KeyValuePair<IModelDoc2, string>(openDoc, title));
                         }
                     }
                 }
                 catch (Exception) { }
+            }
+            if (dirtyBatch.Count > 0)
+            {
+                string policy = EffectiveSavePolicy(savePolicy, settings.AutoSaveBeforeExport);
+                if (policy == "ask")
+                {
+                    var titles = dirtyBatch.Select(pair => pair.Value).ToList();
+                    return new { type = "confirmSave", files = titles, message = FormatDirtyPrompt(titles) };
+                }
+                if (policy == "save")
+                {
+                    var saved = new List<string>();
+                    foreach (var pair in dirtyBatch)
+                    {
+                        try
+                        {
+                            int errors = 0, warnings = 0;
+                            if (pair.Key.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings))
+                                saved.Add(pair.Value);
+                            else
+                                notes.Add("Couldn't save " + pair.Value + " (error " + errors + "); exporting what's on disk.");
+                        }
+                        catch (Exception) { notes.Add("Couldn't save " + pair.Value + "; exporting what's on disk."); }
+                    }
+                    if (saved.Count > 0)
+                        notes.Insert(0, "Saved " + (saved.Count == 1 ? saved[0] : saved.Count + " documents (" + String.Join(", ", saved.Take(3)) + (saved.Count > 3 ? ", ..." : "") + ")") + ".");
+                }
+                else
+                {
+                    var titles = dirtyBatch.Select(pair => pair.Value).ToList();
+                    notes.Insert(0, titles.Count == 1
+                        ? titles[0] + " wasn't saved, so the background export uses what's on disk."
+                        : titles.Count + " documents weren't saved (" + String.Join(", ", titles.Take(3)) + (titles.Count > 3 ? ", ..." : "") + "), so the background export uses what's on disk.");
+                }
+            }
+
+            string swExe = SolidWorksProgram(app == null ? null : app.GetExecutablePath());
+            int build = Math.Max(1, Math.Min(100000, buildQuantity));
+            bool includeDrawings = !String.IsNullOrWhiteSpace(settings.DrawingFormats);
+            var cleanSettings = settings.Clean();
+            var serializer = Serializer();
+            var queued = new List<object>();
+            int added = 0;
+            Directory.CreateDirectory(QueueFolder());
+            foreach (var rawPath in list)
+            {
+                if (!File.Exists(rawPath))
+                {
+                    queued.Add(new { path = rawPath, title = Path.GetFileName(rawPath), ok = false, message = "File not found." });
+                    continue;
+                }
                 var job = new BackgroundJob {
                     SolidWorks = swExe, Document = rawPath, Configuration = "", Settings = cleanSettings,
                     Outputs = new Output[0], Build = build, Report = null,
