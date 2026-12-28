@@ -15,7 +15,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Flat-pattern files: one per flat pattern, all of a part's in one file, and an assembly's; and the
     // SolidWorks calls behind them.
@@ -129,7 +129,7 @@ namespace AutoExport
 
             // Read folded bend metadata first (PartBends requires the folded body faces), then unsuppress the target
             // flat pattern once across DirectDxf / ExportToDWG2 + ReadBends (+ fallback export if needed) and restore in finally.
-            string stem = Path.Combine(Path.GetTempPath(), "auto-export-" + Guid.NewGuid().ToString("N"));
+            string stem = Path.Combine(Path.GetTempPath(), "rray-export-" + Guid.NewGuid().ToString("N"));
             string without = stem + "-without.dxf", with = stem + "-with.dxf";
             var bendSource = flatPattern ?? flatPatterns.FirstOrDefault();
             List<BendInfo> folded = null;
@@ -285,7 +285,7 @@ namespace AutoExport
             var messages = new List<string>();
             var paths = new List<string>();
             var labels = new List<string>();
-            string stem = Path.Combine(Path.GetTempPath(), "auto-export-" + Guid.NewGuid().ToString("N"));
+            string stem = Path.Combine(Path.GetTempPath(), "rray-export-" + Guid.NewGuid().ToString("N"));
             try
             {
                 var cachedSheetItems = SheetMetalItems(model);
@@ -317,7 +317,7 @@ namespace AutoExport
             var messages = new List<string>();
             var paths = new List<string>();
             var labels = new List<string>();
-            string stem = Path.Combine(Path.GetTempPath(), "auto-export-" + Guid.NewGuid().ToString("N"));
+            string stem = Path.Combine(Path.GetTempPath(), "rray-export-" + Guid.NewGuid().ToString("N"));
             try
             {
                 foreach (var key in (keys ?? "").Split('\n').Select(text => text.Trim()).Where(text => text.Length > 0).Distinct())

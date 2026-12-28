@@ -21,7 +21,7 @@ static partial class AddInTests
 
     static void DrawingMatches()
     {
-        string root = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         string original = Path.Combine(root, "Job 100"), copy = Path.Combine(root, "Job 100 copy"), other = Path.Combine(root, "Library");
         foreach (var folder in new[] { original, copy, other }) Directory.CreateDirectory(folder);
         try

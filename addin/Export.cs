@@ -15,7 +15,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Exporting: each row's files in turn, opening and closing what it needs, and the summary of what came of it.
     public sealed partial class AddIn
@@ -1073,7 +1073,7 @@ namespace AutoExport
                 if (feature == null) throw new InvalidOperationException("SolidWorks couldn't put a copy of " + item + " into a new part to export it.");
                 if (format == "view_dxf" || format == "view_dwg")
                 {
-                    tempPart = Path.Combine(Path.GetTempPath(), "AutoExport_" + Guid.NewGuid().ToString("N") + ".sldprt");
+                    tempPart = Path.Combine(Path.GetTempPath(), "rray-export-" + Guid.NewGuid().ToString("N") + ".sldprt");
                     WriteModel(temporary, tempPart);
                     return WriteModelViews(temporary, new Row { Path = tempPart, Title = item, Configuration = "" }, file);
                 }

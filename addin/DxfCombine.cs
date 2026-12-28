@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // One DXF for every flat pattern of a part: the files laid out side by side, each labeled underneath.
     internal static partial class DxfBendLines

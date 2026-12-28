@@ -1,7 +1,7 @@
 {
   "productName": "Export",
   "version": "0.1.0",
-  "identifier": "com.autoexport.window",
+  "identifier": "com.rray.export",
   "build": {
     "frontendDist": "ui"
   },

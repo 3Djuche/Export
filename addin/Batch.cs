@@ -6,7 +6,7 @@ using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Batch export: the window runs it one document at a time (scan, export with the Settings defaults, next). The
     // add-in lists the parts and assemblies in a folder, opens one that isn't open, and closes it again after.

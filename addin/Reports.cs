@@ -5,7 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // After an export: a CSV report of what was written, for quoting, the shop floor or nesting software, and a zip
     // of the files, ready to send. Both are settings, and both go in the deepest folder that holds everything written.

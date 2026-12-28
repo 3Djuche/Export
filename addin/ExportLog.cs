@@ -3,16 +3,15 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 
-namespace AutoExport
+namespace RRay.Export
 {
-    // A step-by-step log of the exports, in %LOCALAPPDATA%\AutoExport\export.log. Each line is written to disk
+    // A step-by-step log of the exports, in %LOCALAPPDATA%\RRay\Export\export.log. Each line is written to disk
     // before the step it names, so when SolidWorks stops or closes partway, the last line says where. Each export is
     // added to the end, so a crash isn't lost when the next export starts; past 2 MB the older half goes to
     // export.old.log. It never stops an export: anything that goes wrong writing it is ignored.
     internal static class ExportLog
     {
-        private static string File_ = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AutoExport", "export.log");
+        private static string File_ = Path.Combine(AddIn.AppDataFolder(), "export.log");
         private static readonly object LogLock = new object();
         private static DateTime started = DateTime.Now;
         private static StreamWriter writer;
@@ -27,7 +26,7 @@ namespace AutoExport
             {
                 currentSuffix = suffix;
                 try { if (writer != null) { writer.Dispose(); writer = null; } } catch (Exception) { writer = null; }
-                File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AutoExport", "export" + suffix + ".log");
+                File_ = Path.Combine(AddIn.AppDataFolder(), "export" + suffix + ".log");
             }
         }
 

@@ -16,12 +16,12 @@ New-Item -ItemType Directory -Path $out -Force | Out-Null
 $ui = Join-Path $root 'window'
 # Every .cs file in addin\ (the add-in's one class, AddIn, split by area; see the README).
 $source = @(Get-ChildItem -LiteralPath (Join-Path $root 'addin') -Filter '*.cs' -File | ForEach-Object FullName)
-$dll = Join-Path $out 'AutoExport.dll'
+$dll = Join-Path $out 'RRay.Export.dll'
 $common = @('/nologo', '/target:library', '/platform:x64', '/optimize+', "/out:$dll",
     '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
     '/reference:Microsoft.CSharp.dll', '/reference:System.IO.Compression.dll',
     # The finished-export notification's picture (addin\Notify.cs), built into the add-in.
-    "/resource:$(Join-Path $root 'icons\notify\export-finished.ico'),AutoExport.export-finished.ico")
+    "/resource:$(Join-Path $root 'icons\notify\export-finished.ico'),RRay.Export.export-finished.ico")
 # Build SolidWorks' API types into the add-in (/link), so it doesn't depend on one SolidWorks version's interop
 # DLLs and keeps working after a SolidWorks upgrade. If this compiler can't, fall back to referencing them; the
 # installer then copies the ones the add-in needs next to it.
@@ -32,8 +32,8 @@ if ($LASTEXITCODE) {
     if ($LASTEXITCODE) { throw 'SolidWorks add-in compilation failed.' }
 }
 # The background export program: a small .exe that runs the export queue in a SolidWorks of its own (addin\Queue.cs).
-$worker = Join-Path $out 'AutoExport.Worker.exe'
-# Its icon is the app's, so its notifications (addin\Notify.cs) show Auto Export's icon.
+$worker = Join-Path $out 'RRay.Export.Worker.exe'
+# Its icon is the app's, so its notifications (addin\Notify.cs) show Export's icon.
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$(Join-Path $root 'icons\app\icon.ico')" "/out:$worker" "/reference:$dll" ($interop | ForEach-Object { "/reference:$_" }) (Join-Path $root 'worker\Worker.cs')
 if ($LASTEXITCODE) { throw 'Background export program compilation failed.' }
 if ($AddInOnly) {
@@ -68,4 +68,4 @@ finally {
     $ErrorActionPreference = $prevErrorAction
 }
 if ($cargoExit) { throw 'Tauri build failed.' }
-Copy-Item -LiteralPath (Join-Path $target 'release/auto-export-window.exe') -Destination $out -Force
+Copy-Item -LiteralPath (Join-Path $target 'release/rray-export.exe') -Destination $out -Force

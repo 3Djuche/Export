@@ -32,7 +32,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 WizardStyle=modern
 SetupIconFile=..\icons\app\icon.ico
-UninstallDisplayIcon={app}\auto-export-window.exe
+UninstallDisplayIcon={app}\rray-export.exe
 UninstallDisplayName={#AppName} for SolidWorks
 OutputDir=..\build
 OutputBaseFilename=Export-setup-{#AppVersion}
@@ -52,13 +52,16 @@ Name: "startup"; Description: "Load Export every time SolidWorks starts"
 [InstallDelete]
 ; SolidWorks interop DLLs left by script installs; this build has SolidWorks' API types built in.
 Type: files; Name: "{app}\SolidWorks.Interop.*.dll"
-; Old icon filenames from earlier Auto Export installs.
+; Old filenames from earlier Auto Export installs.
 Type: files; Name: "{app}\icons\auto-export_*.png"
+Type: files; Name: "{app}\AutoExport.dll"
+Type: files; Name: "{app}\AutoExport.Worker.exe"
+Type: files; Name: "{app}\auto-export-window.exe"
 
 [Files]
-Source: "..\build\AutoExport.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\auto-export-window.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\AutoExport.Worker.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\RRay.Export.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\rray-export.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\RRay.Export.Worker.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icons\addin\*.png"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
@@ -77,9 +80,11 @@ Filename: "{#GuideUrl}"; Description: "Open the user guide"; Flags: postinstall 
 
 [UninstallRun]
 ; The scheduled task for exports set for later (created by the add-in).
-Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export scheduled"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteScheduledTask"
-; The name and icon for Auto Export's notifications (set by the background program).
-Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Classes\AppUserModelId\AutoExport.Notifications"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteNotificationName"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""RRay Export scheduled"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteScheduledTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Auto Export scheduled"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteLegacyScheduledTask"
+; The name and icon for Export's notifications (set by the background program).
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Classes\AppUserModelId\RRay.Export.Notifications"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteNotificationName"
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Classes\AppUserModelId\AutoExport.Notifications"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "DeleteLegacyNotificationName"
 
 [Messages]
 FinishedLabel=Export is installed. Open SolidWorks and choose Tools > Export > Export Files.%n%nIf it isn't there, check Export under Tools > Add-Ins.
@@ -109,21 +114,21 @@ var
   QueueDir, RunningFile, QuitFile: String;
   WaitCount: Integer;
 begin
-  QueueDir := ExpandConstant('{localappdata}\AutoExport\queue');
+  QueueDir := ExpandConstant('{localappdata}\RRay\Export\queue');
   RunningFile := QueueDir + '\running.json';
   QuitFile := QueueDir + '\quit';
   if FileExists(RunningFile) then Exit;
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''AutoExport.Worker.exe''');
+    Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''RRay.Export.Worker.exe'' OR Name = ''AutoExport.Worker.exe''');
     if Found.Count = 0 then Exit;
     ForceDirectories(QueueDir);
     SaveStringToFile(QuitFile, '', False);
     for WaitCount := 1 to 20 do
     begin
       Sleep(500);
-      Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''AutoExport.Worker.exe''');
+      Found := Service.ExecQuery('SELECT ProcessId FROM Win32_Process WHERE Name = ''RRay.Export.Worker.exe'' OR Name = ''AutoExport.Worker.exe''');
       if Found.Count = 0 then Break;
     end;
   except
@@ -184,10 +189,13 @@ var
   Code: Integer;
 begin
   if CurStep = ssPostInstall then
-    if not Exec(RegAsm(), '"' + ExpandConstant('{app}\AutoExport.dll') + '" /codebase /silent', '', SW_HIDE,
+  begin
+    RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE, 'SOFTWARE\Classes\CLSID\{1E64973B-2FDF-42A5-9976-1B3E2C715FC4}\InprocServer32');
+    if not Exec(RegAsm(), '"' + ExpandConstant('{app}\RRay.Export.dll') + '" /codebase /silent', '', SW_HIDE,
         ewWaitUntilTerminated, Code) or (Code <> 0) then
       SuppressibleMsgBox('Export was copied, but registering it with SolidWorks failed (code ' + IntToStr(Code) + '). ' +
         'Make sure the .NET Framework 4.8 is installed, then run this setup again.', mbError, MB_OK, IDOK);
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -201,6 +209,6 @@ var
   Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
-    Exec(RegAsm(), '"' + ExpandConstant('{app}\AutoExport.dll') + '" /unregister /silent', '', SW_HIDE,
+    Exec(RegAsm(), '"' + ExpandConstant('{app}\RRay.Export.dll') + '" /unregister /silent', '', SW_HIDE,
       ewWaitUntilTerminated, Code);
 end;

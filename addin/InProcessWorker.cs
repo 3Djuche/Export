@@ -14,16 +14,16 @@ using Microsoft.Win32;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
-    // In-process background worker bridge: when AutoExport.Worker.exe spawns a hidden background SLDWORKS.exe, it sets
-    // AUTOEXPORT_WORKER_PIPE. AutoExport.dll loaded inside that SLDWORKS.exe skips UI menus and serves a Named Pipe
+    // In-process background worker bridge: when RRay.Export.Worker.exe spawns a hidden background SLDWORKS.exe, it sets
+    // RRAY_EXPORT_WORKER_PIPE. RRay.Export.dll loaded inside that SLDWORKS.exe skips UI menus and serves a Named Pipe
     // directly on SolidWorks' STA thread, executing OpenAndBind + ExportFiles at native in-process speed (0 cross-process
-    // COM marshaling) while AutoExport.Worker.exe remains the crash-isolated watchdog, window cloaker and queue supervisor.
+    // COM marshaling) while RRay.Export.Worker.exe remains the crash-isolated watchdog, window cloaker and queue supervisor.
     public sealed partial class AddIn
     {
-        private const string InProcessPipeEnv = "AUTOEXPORT_WORKER_PIPE";
-        private const string InProcessLogSuffixEnv = "AUTOEXPORT_LOG_SUFFIX";
+        private const string InProcessPipeEnv = "RRAY_EXPORT_WORKER_PIPE";
+        private const string InProcessLogSuffixEnv = "RRAY_EXPORT_LOG_SUFFIX";
 
         private volatile bool inProcessStop;
         private Thread inProcessServerThread;
@@ -398,7 +398,7 @@ namespace AutoExport
             return null;
         }
 
-        // ---- Client helpers (called by AutoExport.Worker.exe to talk to the in-process pipe) ----
+        // ---- Client helpers (called by RRay.Export.Worker.exe to talk to the in-process pipe) ----
 
         private string backgroundPipeName;
 

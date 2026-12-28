@@ -12,11 +12,11 @@ using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
-    // The list of exports (%LOCALAPPDATA%\AutoExport\queue). Export (and Batch) add a job to run now, or at a
+    // The list of exports (%LOCALAPPDATA%\RRay\Export\queue). Export (and Batch) add a job to run now, or at a
     // chosen time, saving changed documents first. A job to run now starts the background program
-    // (AutoExport.Worker.exe --now); for a job at a time, a Windows scheduled task ("Auto Export scheduled") has a
+    // (RRay.Export.Worker.exe --now); for a job at a time, a Windows scheduled task ("RRay Export scheduled") has a
     // trigger at each waiting job's time, which starts the background program then, waking the computer from sleep
     // (a time missed while it was off runs as soon as it's back). The background program runs the jobs that are due,
     // one after another (Background.cs), one at a time (the others wait their turn), keeping its SolidWorks between
@@ -25,8 +25,8 @@ namespace AutoExport
     // (a locked computer is fine).
     public sealed partial class AddIn
     {
-        private const string ScheduledTaskName = "Auto Export scheduled";
-        private const string QueueMutex = @"Local\AutoExport.Queue";
+        private const string ScheduledTaskName = "RRay Export scheduled";
+        private const string QueueMutex = @"Local\RRay.Export.Queue";
         private const string RunAtFormat = "yyyy-MM-dd'T'HH:mm:ss";
         private const int ResultsKept = 50;
 
@@ -428,7 +428,7 @@ namespace AutoExport
                         if (watcher != null) watcher.Dispose();
                     }
                 }
-            }) { IsBackground = true, Name = "Auto Export follower" }.Start();
+            }) { IsBackground = true, Name = "RRay Export follower" }.Start();
         }
 
         // The window's Stop (from its reader thread): the job it follows stops after the file being written, or, if
@@ -611,7 +611,7 @@ namespace AutoExport
         // waking the computer); with none waiting, removes it.
         private static void ScheduleExports()
         {
-            using (var mutex = new Mutex(false, @"Local\AutoExport.Schedule"))
+            using (var mutex = new Mutex(false, @"Local\RRay.Export.Schedule"))
             {
                 try { mutex.WaitOne(10000); } catch (AbandonedMutexException) { }
                 try
@@ -642,7 +642,7 @@ namespace AutoExport
             Func<string, string> escape = text => System.Security.SecurityElement.Escape(text);
             return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
                 "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
-                "  <RegistrationInfo><Description>Auto Export: runs the exports set for later, in a SolidWorks of its own, out of sight.</Description></RegistrationInfo>\r\n" +
+                "  <RegistrationInfo><Description>RRay Export: runs the exports set for later, in a SolidWorks of its own, out of sight.</Description></RegistrationInfo>\r\n" +
                 "  <Triggers>" + String.Concat(times.Select(time => "<TimeTrigger><StartBoundary>" +
                     time.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) + "</StartBoundary><Enabled>true</Enabled></TimeTrigger>")) + "</Triggers>\r\n" +
                 "  <Principals><Principal id=\"Author\"><UserId>" + escape(user) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n" +
@@ -689,10 +689,10 @@ namespace AutoExport
         }
 
         // ---------------------------------------------------------------------------------------------------------
-        // In the background program (AutoExport.Worker.exe)
+        // In the background program (RRay.Export.Worker.exe)
         // ---------------------------------------------------------------------------------------------------------
 
-        // Entry point for secondary parallel worker shards spawned by RunParallelJob (AutoExport.Worker.exe --shard).
+        // Entry point for secondary parallel worker shards spawned by RunParallelJob (RRay.Export.Worker.exe --shard).
         // Does not acquire QueueMutex (the primary worker owns it) and exits its SolidWorks instance as soon as the shard ends.
         public static int RunShard(string jobFile, string resultFile, string stopFile, string workerTag)
         {
@@ -732,7 +732,7 @@ namespace AutoExport
             }
         }
 
-        // The background program's work (AutoExport.Worker.exe --now / --due, --all for Run now, or --warm to pre-start SolidWorks):
+        // The background program's work (RRay.Export.Worker.exe --now / --due, --all for Run now, or --warm to pre-start SolidWorks):
         // runs the waiting jobs, oldest first: the ones due (to run now, or their time has come), or with `everything` all of them.
         // Waits its turn if another is running. Keeps its SolidWorks for KeepWarm after the last job, taking any job
         // that falls due in that time.

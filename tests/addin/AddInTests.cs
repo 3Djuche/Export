@@ -1,4 +1,4 @@
-// Tests for the add-in's own logic (AutoExport.dll), run without SolidWorks.
+// Tests for the add-in's own logic (RRay.Export.dll), run without SolidWorks.
 // Build and run with Test.cmd. They call the add-in's private helpers through reflection, so the add-in's code
 // doesn't have to change to be testable; anything that needs SolidWorks itself is tested in SolidWorks.
 using System;
@@ -18,9 +18,9 @@ static partial class AddInTests
 
     static int Main(string[] args)
     {
-        string path = args.Length > 0 ? args[0] : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AutoExport.dll");
+        string path = args.Length > 0 ? args[0] : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "RRay.Export.dll");
         addIn = Assembly.LoadFrom(path);
-        main = addIn.GetType("AutoExport.AddIn", true);
+        main = addIn.GetType("RRay.Export.AddIn", true);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
         Test("a full path with the format's extension is accepted", AcceptsPaths);

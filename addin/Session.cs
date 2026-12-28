@@ -15,7 +15,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // The window's session: starting the window program, its messages to and from the add-in, and the list of
     // documents open in SolidWorks.

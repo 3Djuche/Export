@@ -9,7 +9,7 @@ using System.Text;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Direct B-Rep to DXF writer: extracts exact 2D cut contours (LINE, CIRCLE, ARC, closed ELLIPSE) from a clean,
     // uniform-thickness planar solid body (plates and flattened sheet-metal bodies) plus optional bend lines & notes,

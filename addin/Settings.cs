@@ -15,16 +15,18 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Settings and presets, saved per Windows user.
     public sealed partial class AddIn
     {
         internal sealed class ExportSettings
         {
-            private const string Key = @"Software\AutoExport\Settings";
-            // Auto Cut List's settings, whose theme, font and preview look a first run starts from, so the windows match.
-            private const string CutListKey = @"Software\SheetMetalCutList\Settings\sheet";
+            private const string Key = @"Software\RRay\Export\Settings";
+            private const string LegacyKey = @"Software\AutoExport\Settings";
+            // CutList's settings, whose theme, font and preview look a first run starts from, so the windows match.
+            private const string CutListKey = @"Software\RRay\CutList\Settings\sheet";
+            private const string LegacyCutListKey = @"Software\SheetMetalCutList\Settings\sheet";
             private static readonly string[] Themes = { "white", "offwhite", "gray", "black" };
 
             // The formats each kind of row starts with, by key, comma-separated ("step,stl"). Each row's own choice is
@@ -53,7 +55,7 @@ namespace AutoExport
             public int StepAP { get; set; }
             // Fast STEP: use AP203 geometry-only and skip appearances/face-edge properties/periodic splits for faster export.
             public bool FastStep { get; set; }
-            // Reuse cached exports for unchanged parts across folders (%LOCALAPPDATA%\AutoExport\cache).
+            // Reuse cached exports for unchanged parts across folders (%LOCALAPPDATA%\RRay\Export\cache).
             public bool UseExportCache { get; set; }
             // Write flat-pattern and plate DXFs directly from SolidWorks face/curve geometry when safe (falls back to ExportToDWG2).
             public bool DirectDxf { get; set; }
@@ -241,6 +243,7 @@ namespace AutoExport
 
             public static ExportSettings Load()
             {
+                MigrateRegistryKeyIfNeeded(LegacyKey, Key);
                 using (var key = Registry.CurrentUser.OpenSubKey(Key))
                 {
                     var json = key == null ? null : key.GetValue("Settings") as string;
@@ -256,7 +259,7 @@ namespace AutoExport
                     }
                 }
                 var settings = Defaults();
-                using (var key = Registry.CurrentUser.OpenSubKey(CutListKey))
+                using (var key = Registry.CurrentUser.OpenSubKey(CutListKey) ?? Registry.CurrentUser.OpenSubKey(LegacyCutListKey))
                 {
                     if (key != null)
                     {
@@ -330,14 +333,42 @@ namespace AutoExport
             }
         }
 
+        private static void MigrateRegistryKeyIfNeeded(string legacyPath, string newPath)
+        {
+            try
+            {
+                using (var existing = Registry.CurrentUser.OpenSubKey(newPath))
+                {
+                    if (existing != null && (existing.ValueCount > 0 || existing.SubKeyCount > 0)) return;
+                }
+                using (var legacy = Registry.CurrentUser.OpenSubKey(legacyPath))
+                {
+                    if (legacy == null) return;
+                    using (var dest = Registry.CurrentUser.CreateSubKey(newPath))
+                    {
+                        if (dest == null) return;
+                        foreach (var name in legacy.GetValueNames())
+                        {
+                            var val = legacy.GetValue(name);
+                            if (val != null) dest.SetValue(name, val, legacy.GetValueKind(name));
+                        }
+                    }
+                }
+            }
+            catch (Exception) { }
+        }
+
         // Named presets, one registry value per preset (its JSON), next to the other settings.
         private static class PresetStore
         {
-            private const string PresetKey = @"Software\AutoExport\Presets";
-            private const string SettingsKey = @"Software\AutoExport\Settings";
+            private const string PresetKey = @"Software\RRay\Export\Presets";
+            private const string LegacyPresetKey = @"Software\AutoExport\Presets";
+            private const string SettingsKey = @"Software\RRay\Export\Settings";
+            private const string LegacySettingsKey = @"Software\AutoExport\Settings";
 
             public static List<object> Load()
             {
+                MigrateRegistryKeyIfNeeded(LegacyPresetKey, PresetKey);
                 var presets = new List<object>();
                 var serializer = Serializer();
                 using (var key = Registry.CurrentUser.OpenSubKey(PresetKey))
@@ -357,6 +388,7 @@ namespace AutoExport
 
             public static string Active()
             {
+                MigrateRegistryKeyIfNeeded(LegacySettingsKey, SettingsKey);
                 using (var key = Registry.CurrentUser.OpenSubKey(SettingsKey))
                     return key == null ? "" : key.GetValue("ActivePreset") as string ?? "";
             }

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// The Auto Export window talks to the SolidWorks add-in over stdin/stdout, one JSON message per line.
+// The Export window talks to the SolidWorks add-in over stdin/stdout, one JSON message per line.
 // It stays open between actions: requests go out with `send_to_host`, and the add-in's replies (and the
 // progress it reports while exporting) are picked up by the page through `next_message`.
 
@@ -26,11 +26,17 @@ struct Placement {
 struct LastPlacement(Mutex<Option<Placement>>);
 
 fn placement_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("RRay").join("Export").join("window.json"))
+}
+
+fn legacy_placement_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("AutoExport").join("window.json"))
 }
 
 fn load_placement() -> Option<Placement> {
-    let text = std::fs::read_to_string(placement_file()?).ok()?;
+    let text = std::fs::read_to_string(placement_file()?)
+        .or_else(|_| legacy_placement_file().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(std::fs::read_to_string))
+        .ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let number = |name: &str| value.get(name).and_then(Value::as_i64);
     let width = number("width")?;
@@ -192,7 +198,7 @@ fn run() -> Result<(), String> {
         .read_line(&mut json)
         .map_err(|error| format!("Could not read the document data from SolidWorks: {error}"))?;
     if json.trim().is_empty() {
-        return Err("No data was received. Start this window from Tools > Auto Export in SolidWorks.".into());
+        return Err("No data was received. Start this window from Tools > RRay Tools > Export in SolidWorks.".into());
     }
     let input: Value = serde_json::from_str(&json)
         .map_err(|error| format!("The data from SolidWorks could not be read: {error}"))?;
@@ -249,7 +255,7 @@ fn run() -> Result<(), String> {
             _ => {}
         })
         .build(tauri::generate_context!())
-        .map_err(|error| format!("The Auto Export window could not open: {error}"))?;
+        .map_err(|error| format!("The Export window could not open: {error}"))?;
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             save_last(handle);

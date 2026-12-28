@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Plans outputs and report rows on the add-in side from a fresh scan and ExportSettings (used when a repeating
     // background export runs again on a later day so {date}, quantities, and added/changed parts stay current).

@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Plates: bodies that aren't sheet metal but are flat and of one thickness (a plate cut from bar or sheet,
     // modeled as an extrude). With Settings > Flat patterns > "Give plates a flat pattern" on, they're listed and

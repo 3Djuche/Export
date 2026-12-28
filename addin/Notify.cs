@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // A Windows notification when a background export finishes (Settings > After exporting): the export's summary,
     // and a click opens its folder. Shown from the background program's tray icon, which stays (so the notification
@@ -85,17 +85,17 @@ namespace AutoExport
         {
             try
             {
-                using (var stream = typeof(AddIn).Assembly.GetManifestResourceStream("AutoExport.export-finished.ico"))
+                using (var stream = typeof(AddIn).Assembly.GetManifestResourceStream("RRay.Export.export-finished.ico"))
                     return stream == null ? null : new Icon(stream, new Size(128, 128));
             }
             catch (Exception) { return null; }
         }
 
         // Windows keeps the name and icon it first saw for a program's notifications, and doesn't look again when the
-        // program changes. So the background program has an app ID of its own for them (AutoExport.Notifications),
-        // with the name and icon given here (the installed icons\auto-export_64.png), which Windows reads from the
+        // program changes. So the background program has an app ID of its own for them (RRay.Export.Notifications),
+        // with the name and icon given here (the installed icons\export_64.png), which Windows reads from the
         // registry. Called at the start of the background program, before it makes any window.
-        private const string NotificationAppId = "AutoExport.Notifications";
+        private const string NotificationAppId = "RRay.Export.Notifications";
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);

@@ -3,8 +3,8 @@ $ErrorActionPreference = 'Stop'
 # Needs Inno Setup 6 (free): https://jrsoftware.org/isdl.php, or: winget install JRSoftware.InnoSetup
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'build'
-$dll = Join-Path $out 'AutoExport.dll'
-$exe = Join-Path $out 'auto-export-window.exe'
+$dll = Join-Path $out 'RRay.Export.dll'
+$exe = Join-Path $out 'rray-export.exe'
 foreach ($path in @($dll, $exe)) {
     if (!(Test-Path -LiteralPath $path)) { throw "Missing $path. Run Build.cmd first." }
 }

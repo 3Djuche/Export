@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Bend lines in a flat-pattern DXF: lining up the model's bend lines with the file's, the notes, and the whole job.
     internal static partial class DxfBendLines

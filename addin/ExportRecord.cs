@@ -9,10 +9,10 @@ using System.Threading;
 
 using SolidWorks.Interop.sldworks;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Skip unchanged: what each exported file was made from, so an export can leave a file that would come out the
-    // same. After a file is written, its stamp is kept in %LOCALAPPDATA%\AutoExport\exported.json, by file: the saved
+    // same. After a file is written, its stamp is kept in %LOCALAPPDATA%\RRay\Export\exported.json, by file: the saved
     // date and size of each file it came from (a part's files: the part; an assembly's own files: the assembly and
     // every file in it; a drawing: the drawing and its models), and the settings that change what's in a file. With
     // Skip unchanged on, a file that's still there with the same stamp isn't written again, and a row whose files are

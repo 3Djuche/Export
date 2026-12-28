@@ -6,9 +6,9 @@ using System.Reflection;
 [assembly: AssemblyProduct("Auto Export")]
 [assembly: AssemblyVersion("0.1.0.0")]
 
-namespace AutoExport
+namespace RRay.Export
 {
-    // AutoExport.Worker.exe: runs the list of exports in a SolidWorks of its own, out of sight (Queue.cs and
+    // RRay.Export.Worker.exe: runs the list of exports in a SolidWorks of its own, out of sight (Queue.cs and
     // Background.cs in the add-in do the work). --now (the add-in's Export) and --due (the "Auto Export scheduled"
     // task, at a job's time) run the jobs that are due; --all (Run now) runs every waiting job.
     internal static class Worker
@@ -20,7 +20,7 @@ namespace AutoExport
             if (args.Length == 1 && args[0] == "--all") return AddIn.RunQueue(true);
             if (args.Length >= 1 && args[0] == "--warm") return AddIn.RunQueue(false, args.Length >= 2 ? args[1] : null);
             if (args.Length >= 4 && args[0] == "--shard") return AddIn.RunShard(args[1], args[2], args[3], args.Length >= 5 ? args[4] : "2");
-            Console.Error.WriteLine("Usage: AutoExport.Worker.exe --now | --due | --all | --warm [SLDWORKS.exe] | --shard <job> <result> <stop> [tag]");
+            Console.Error.WriteLine("Usage: RRay.Export.Worker.exe --now | --due | --all | --warm [SLDWORKS.exe] | --shard <job> <result> <stop> [tag]");
             return 2;
         }
     }

@@ -9,23 +9,29 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not [Environment]::Is64BitProcess) { throw 'Run this script from 64-bit PowerShell.' }
 
-# The background exporter and the window load AutoExport.dll, which can't be replaced while they run. Ask any idle
+# The background exporter and the window load RRay.Export.dll, which can't be replaced while they run. Ask any idle
 # warm worker to exit cleanly first so its hidden SolidWorks closes before we check for SLDWORKS.exe.
-$queueDir = Join-Path $env:LOCALAPPDATA 'AutoExport\queue'
-$running = Join-Path $queueDir 'running.json'
-$workers = @(Get-Process 'AutoExport.Worker' -ErrorAction SilentlyContinue)
-if ($workers.Count -gt 0 -and (Test-Path -LiteralPath $running)) {
-    throw 'An export is running in the background. Wait for it to finish, or Stop it on the Exports page, then try again.'
+$queueDirs = @(
+    (Join-Path $env:LOCALAPPDATA 'RRay\Export\queue'),
+    (Join-Path $env:LOCALAPPDATA 'AutoExport\queue')
+)
+$workers = @(Get-Process 'RRay.Export.Worker', 'AutoExport.Worker' -ErrorAction SilentlyContinue)
+foreach ($qd in $queueDirs) {
+    if ($workers.Count -gt 0 -and (Test-Path -LiteralPath (Join-Path $qd 'running.json'))) {
+        throw 'An export is running in the background. Wait for it to finish, or Stop it on the Exports page, then try again.'
+    }
 }
 if ($workers.Count -gt 0) {
-    New-Item -ItemType Directory -Path $queueDir -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $queueDir 'quit'), '')
+    foreach ($qd in $queueDirs) {
+        New-Item -ItemType Directory -Path $qd -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $qd 'quit'), '')
+    }
     foreach ($w in $workers) { $w.WaitForExit(15000) | Out-Null }
 }
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) {
     throw 'Save your work and close SolidWorks before installing or uninstalling.'
 }
-foreach ($process in (@(Get-Process 'AutoExport.Worker' -ErrorAction SilentlyContinue) + @(Get-Process 'auto-export-window' -ErrorAction SilentlyContinue))) {
+foreach ($process in @(Get-Process 'RRay.Export.Worker', 'AutoExport.Worker', 'rray-export', 'auto-export-window' -ErrorAction SilentlyContinue)) {
     Write-Host "Closing $($process.ProcessName) (process $($process.Id))."
     Stop-Process -Id $process.Id -Force
     $process.WaitForExit(10000) | Out-Null
@@ -33,16 +39,23 @@ foreach ($process in (@(Get-Process 'AutoExport.Worker' -ErrorAction SilentlyCon
 
 $destination = Join-Path $env:ProgramFiles 'Export for SolidWorks'
 $oldDestination = Join-Path $env:ProgramFiles 'Auto Export for SolidWorks'
-$dll = Join-Path $destination 'AutoExport.dll'
+$dll = Join-Path $destination 'RRay.Export.dll'
 $regAsm = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe'
-$uiName = 'auto-export-window.exe'
-$workerName = 'AutoExport.Worker.exe'
+$uiName = 'rray-export.exe'
+$workerName = 'RRay.Export.Worker.exe'
+$legacyFiles = @('AutoExport.dll', 'AutoExport.Worker.exe', 'auto-export-window.exe')
 $interop = @('sldworks', 'swconst', 'swpublished') | ForEach-Object { "SolidWorks.Interop.$_.dll" }
+$inprocKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{1E64973B-2FDF-42A5-9976-1B3E2C715FC4}\InprocServer32'
 
 if ($Uninstall) {
-    if (Test-Path -LiteralPath $dll) {
-        & $regAsm $dll /unregister
-        if ($LASTEXITCODE -ne 0) { throw "Unregistration failed ($LASTEXITCODE)." }
+    foreach ($candidate in @($dll, (Join-Path $destination 'AutoExport.dll'))) {
+        if (Test-Path -LiteralPath $candidate) {
+            & $regAsm $candidate /unregister
+            if ($LASTEXITCODE -ne 0) { throw "Unregistration failed ($LASTEXITCODE)." }
+        }
+    }
+    if (Test-Path -LiteralPath $inprocKey) {
+        Get-ChildItem -LiteralPath $inprocKey -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
     foreach ($folder in @($destination, $oldDestination)) {
         $iconFolder = Join-Path $folder 'icons'
@@ -51,23 +64,26 @@ if ($Uninstall) {
             Get-ChildItem -LiteralPath $iconFolder -Filter 'auto-export_*.png' -File | Remove-Item
             if (-not (Get-ChildItem -LiteralPath $iconFolder -Force)) { Remove-Item -LiteralPath $iconFolder }
         }
-        foreach ($name in ($interop + $uiName + $workerName + 'AutoExport.dll')) {
+        foreach ($name in ($interop + $uiName + $workerName + 'RRay.Export.dll' + $legacyFiles)) {
             $path = Join-Path $folder $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
         if ((Test-Path -LiteralPath $folder) -and -not (Get-ChildItem -LiteralPath $folder -Force)) { Remove-Item -LiteralPath $folder }
     }
     # The name and icon for Export's notifications (Notify.cs).
+    Remove-Item -LiteralPath 'HKCU:\Software\Classes\AppUserModelId\RRay.Export.Notifications' -Recurse -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKCU:\Software\Classes\AppUserModelId\AutoExport.Notifications' -Recurse -ErrorAction SilentlyContinue
     # The scheduled task for exports set for later, if the add-in made one.
-    & schtasks.exe /Query /TN 'Auto Export scheduled' *> $null
-    if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN 'Auto Export scheduled' /F | Out-Null }
+    foreach ($taskName in @('RRay Export scheduled', 'Auto Export scheduled')) {
+        & schtasks.exe /Query /TN $taskName *> $null
+        if ($LASTEXITCODE -eq 0) { & schtasks.exe /Delete /TN $taskName /F | Out-Null }
+    }
     Write-Host 'Export was uninstalled.'
     return
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$source = Join-Path $root 'build\AutoExport.dll'
+$source = Join-Path $root 'build\RRay.Export.dll'
 $ui = Join-Path $root "build\$uiName"
 $worker = Join-Path $root "build\$workerName"
 foreach ($path in @($source, $ui, $worker, $regAsm)) {
@@ -92,7 +108,7 @@ if (Test-Path -LiteralPath $oldDestination) {
         Get-ChildItem -LiteralPath $oldIcons -Filter 'auto-export_*.png' -File | Remove-Item
         if (-not (Get-ChildItem -LiteralPath $oldIcons -Force)) { Remove-Item -LiteralPath $oldIcons }
     }
-    foreach ($name in ($interop + $uiName + $workerName + 'AutoExport.dll')) {
+    foreach ($name in ($interop + $uiName + $workerName + 'RRay.Export.dll' + $legacyFiles)) {
         $path = Join-Path $oldDestination $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
@@ -100,6 +116,10 @@ if (Test-Path -LiteralPath $oldDestination) {
 }
 
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
+foreach ($name in $legacyFiles) {
+    $path = Join-Path $destination $name
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+}
 foreach ($name in $interop) {
     $path = Join-Path $destination $name
     if (($referenced -notcontains $name) -and (Test-Path -LiteralPath $path)) { Remove-Item -LiteralPath $path }
@@ -111,6 +131,9 @@ Get-ChildItem -LiteralPath $iconDestination -Filter 'auto-export_*.png' -File -E
 Copy-Item -LiteralPath $icons.FullName -Destination $iconDestination -Force
 # Files extracted from a downloaded ZIP carry a "blocked" mark that can stop SolidWorks loading them.
 Get-ChildItem -LiteralPath $destination -File -Recurse | Unblock-File
+if (Test-Path -LiteralPath $inprocKey) {
+    Get-ChildItem -LiteralPath $inprocKey -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
 & $regAsm $dll /codebase
 if ($LASTEXITCODE -ne 0) { throw "Registration failed ($LASTEXITCODE)." }
 Write-Host 'Installed. Open SolidWorks and enable Export in Tools > Add-Ins.'

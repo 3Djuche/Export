@@ -82,7 +82,7 @@ The add-in is installed to `C:\Program Files\Export for SolidWorks`. IT can inst
 Requirements: the .NET Framework 4 C# compiler (included with Windows), an x64 Rust MSVC toolchain with the Microsoft
 C++ Build Tools and Windows SDK, and SolidWorks installed.
 
-Double-click **Build.cmd** (or run `.\scripts\Build.ps1`). It builds `AutoExport.dll` and `auto-export-window.exe` into
+Double-click **Build.cmd** (or run `.\scripts\Build.ps1`). It builds `RRay.Export.dll` and `rray-export.exe` into
 `build`, and saves its output to `build\build.log`. Pass `-SolidWorksDirectory` if SolidWorks is not in the default folder.
 
 To try a build on your own PC, run **Install.cmd** (`.\scripts\Install.ps1 -Uninstall` from an administrator PowerShell
@@ -95,8 +95,8 @@ removes it). To make the setup program, install [Inno Setup 6](https://jrsoftwar
 | Folder | What's in it |
 |---|---|
 | (top) | `Build.cmd`, `Test.cmd`, `Install.cmd` and `Package.cmd` (double-click these) and this README |
-| `addin/` | The SolidWorks add-in, built as `AutoExport.dll` (see the add-in's files below) |
-| `worker/` | `Worker.cs`, built as `AutoExport.Worker.exe`: the background program that runs the export queue |
+| `addin/` | The SolidWorks add-in, built as `RRay.Export.dll` (see the add-in's files below) |
+| `worker/` | `Worker.cs`, built as `RRay.Export.Worker.exe`: the background program that runs the export queue |
 | `window/` | The window: the Tauri program (`src/`, `Cargo.toml`, `tauri.conf.json`) and its page (`ui/`, see below) |
 | `icons/window/` | The window's icons; Build copies them into `window/ui/icons` |
 | `icons/app/` | The program icon: `export.svg` (master) and simplified versions for small sizes (`export-medium.svg` for 30–64 px, `export-small.svg` for 16–24 px), each with a 1024 px `.png`; and `icon.ico`. Regenerate the ICO and add-in PNGs with `scripts/Generate-Icons.ps1` |

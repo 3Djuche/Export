@@ -15,7 +15,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Bend lines and notes: reading a flat pattern's bend lines, and the angle and radius of the bend each belongs to.
     public sealed partial class AddIn

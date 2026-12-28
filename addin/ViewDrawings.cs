@@ -7,7 +7,7 @@ using System.Reflection;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // 2D orthographic drawings for 3D parts and assemblies: a temporary drawing (never saved as SLDDRW) from
     // SolidWorks' default drawing template, with a 1:1 Top view and all of its respective projected views

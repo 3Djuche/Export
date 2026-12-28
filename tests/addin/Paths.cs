@@ -26,7 +26,7 @@ static partial class AddInTests
 
     static void Conflicts()
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
         {
@@ -55,7 +55,7 @@ static partial class AddInTests
 
     static void WritesReport()
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
         {
@@ -87,7 +87,7 @@ static partial class AddInTests
 
     static void WritesZip()
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(folder, "DXF"));
         Directory.CreateDirectory(Path.Combine(folder, "STEP"));
         try
@@ -124,7 +124,7 @@ static partial class AddInTests
 
     static void ListsModelFiles()
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(folder, "Sub"));
         try
         {

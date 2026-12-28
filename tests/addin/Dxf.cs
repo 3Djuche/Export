@@ -83,15 +83,15 @@ static partial class AddInTests
     static KeyValuePair<string, List<string>> Finish(bool modern, Action<object> setStyle, IEnumerable<object> bends, double[][] bendLines = null,
         bool withBendLines = true)
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string without = Path.Combine(folder, "without.dxf"), with = Path.Combine(folder, "with.dxf"), output = Path.Combine(folder, "out.dxf");
         File.WriteAllText(without, DxfFile(modern, Outline, 0x20));
         File.WriteAllText(with, DxfFile(modern, withBendLines ? Outline.Concat(bendLines ?? BendLines) : Outline, 0x40));
-        var type = addIn.GetType("AutoExport.DxfBendLines", true);
-        var style = Activator.CreateInstance(addIn.GetType("AutoExport.BendStyle", true), true);
+        var type = addIn.GetType("RRay.Export.DxfBendLines", true);
+        var style = Activator.CreateInstance(addIn.GetType("RRay.Export.BendStyle", true), true);
         if (setStyle != null) setStyle(style);
-        var lineType = addIn.GetType("AutoExport.BendLine", true);
+        var lineType = addIn.GetType("RRay.Export.BendLine", true);
         var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
         if (bends != null) foreach (var bend in bends) list.Add(bend);
         var messages = (List<string>)type.GetMethod("Finish", Any).Invoke(null, new object[] { without, with, output, style, bends == null ? null : list });
@@ -101,14 +101,14 @@ static partial class AddInTests
     // Runs FinishSingle on one file made here (inches); returns the output path and its messages (null: export twice).
     static KeyValuePair<string, List<string>> Single(IEnumerable<double[]> fileLines, Action<object> setStyle, IEnumerable<object> bends)
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string with = Path.Combine(folder, "with.dxf"), output = Path.Combine(folder, "out.dxf");
         File.WriteAllText(with, DxfFile(true, fileLines, 0x40));
-        var type = addIn.GetType("AutoExport.DxfBendLines", true);
-        var style = Activator.CreateInstance(addIn.GetType("AutoExport.BendStyle", true), true);
+        var type = addIn.GetType("RRay.Export.DxfBendLines", true);
+        var style = Activator.CreateInstance(addIn.GetType("RRay.Export.BendStyle", true), true);
         if (setStyle != null) setStyle(style);
-        var lineType = addIn.GetType("AutoExport.BendLine", true);
+        var lineType = addIn.GetType("RRay.Export.BendLine", true);
         var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(lineType));
         foreach (var bend in bends) list.Add(bend);
         var messages = (List<string>)type.GetMethod("FinishSingle", Any).Invoke(null, new object[] { with, output, style, list });
@@ -175,7 +175,7 @@ static partial class AddInTests
 
     static object Bend(double x1, double y1, double x2, double y2, int direction, double angle, double radius, string name)
     {
-        var bend = Activator.CreateInstance(addIn.GetType("AutoExport.BendLine", true), true);
+        var bend = Activator.CreateInstance(addIn.GetType("RRay.Export.BendLine", true), true);
         SetField(bend, "X1", x1); SetField(bend, "Y1", y1); SetField(bend, "X2", x2); SetField(bend, "Y2", y2);
         SetField(bend, "Direction", direction); SetField(bend, "Angle", angle); SetField(bend, "Radius", radius); SetField(bend, "Bend", name);
         return bend;
@@ -257,7 +257,7 @@ static partial class AddInTests
 
     static void FindsPlacements()
     {
-        var find = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("FindPlacements", Any);
+        var find = addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("FindPlacements", Any);
         // Three bend lines of different lengths, in meters.
         var model = new List<double[]> { new[] { 0.0, 0.01, 0.05, 0.01 }, new[] { 0.0, 0.03, 0.08, 0.03 }, new[] { 0.01, 0.06, 0.04, 0.06 } };
         // The file: millimeters, turned 90 degrees, mirrored and moved, with the longest line split in two by a cut.
@@ -308,7 +308,7 @@ static partial class AddInTests
 
     static void NoteTexts()
     {
-        var text = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("NoteText", Any);
+        var text = addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("NoteText", Any);
         string format = "{direction} {angle}\u00B0 R{radius}";
         Equal("UP 90\u00B0 R0.030", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 1, 90, 0.03 * Inch, ""), true }));
         Equal("DOWN 120.5\u00B0 R1.50", text.Invoke(null, new object[] { format, Bend(0, 0, 1, 0, 2, 120.5, 0.0015, ""), false }));
@@ -374,13 +374,13 @@ static partial class AddInTests
     {
         // SolidWorks' two exports of one flat pattern wrote an outline arc's radius differently in its last digits;
         // the arc was taken for a bend line once. Only lines can be bend lines, and numbers are compared rounded.
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string without = Path.Combine(folder, "without.dxf"), with = Path.Combine(folder, "with.dxf"), output = Path.Combine(folder, "out.dxf");
         File.WriteAllText(without, DxfFile(true, Outline, 0x20, "0.4999999999999991"));
         File.WriteAllText(with, DxfFile(true, Outline.Concat(BendLines), 0x40, "0.5000000000000004"));
-        var type = addIn.GetType("AutoExport.DxfBendLines", true);
-        var style = Activator.CreateInstance(addIn.GetType("AutoExport.BendStyle", true), true);
+        var type = addIn.GetType("RRay.Export.DxfBendLines", true);
+        var style = Activator.CreateInstance(addIn.GetType("RRay.Export.BendStyle", true), true);
         type.GetMethod("Finish", Any).Invoke(null, new object[] { without, with, output, style, null });
         var items = Items(output);
         Equal("0", items.First(item => item.Type == "ARC").Get(8));
@@ -389,7 +389,7 @@ static partial class AddInTests
 
     static List<string> CheckCuts(double[][] lines, double[][] arcs)
     {
-        return (List<string>)addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("CheckCuts", Any)
+        return (List<string>)addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("CheckCuts", Any)
             .Invoke(null, new object[] { lines, arcs, 0.001, 0.02, " in" });
     }
 
@@ -482,12 +482,12 @@ static partial class AddInTests
 
     static void CombinesPdfs()
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string first = Path.Combine(folder, "A.pdf"), second = Path.Combine(folder, "B.pdf"), output = Path.Combine(folder, "all.pdf");
         File.WriteAllBytes(first, PdfFile(new[] { "Frame sheet 1", "Frame sheet 2" }, false));
         File.WriteAllBytes(second, PdfFile(new[] { "Guide" }, true));
-        var combine = addIn.GetType("AutoExport.PdfCombine", true).GetMethod("Combine", Any);
+        var combine = addIn.GetType("RRay.Export.PdfCombine", true).GetMethod("Combine", Any);
         Equal("2,1", String.Join(",", (int[])combine.Invoke(null, new object[] { new[] { first, second }, new List<string> { "Frame", "Guide (Ø 12)" }, output })));
         string result = Encoding.GetEncoding(28591).GetString(File.ReadAllBytes(output));
         // The pages in order, each with the page size and font it took from its old page tree.
@@ -523,7 +523,7 @@ static partial class AddInTests
         Equal("2", down[0].Get(62));
         Equal("DASHED", down[0].Get(6));
         True(Items(result.Key).Any(item => item.Type == "LAYER" && item.Get(2) == "BEND_DOWN" && item.Get(62) == "2" && item.Get(6) == "DASHED"), "down layer");
-        var check = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Check", Any, null, new[] { typeof(string), typeof(IEnumerable<string>) }, null);
+        var check = addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("Check", Any, null, new[] { typeof(string), typeof(IEnumerable<string>) }, null);
         var problems = (IList<string>)check.Invoke(null, new object[] { result.Key, new[] { "BEND", "BEND_NOTES", "BEND_DOWN" } });
         Equal(0, problems.Count);
     }

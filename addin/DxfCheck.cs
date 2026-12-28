@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // The check before the laser: reads a finished flat-pattern DXF the way a cutting program would (the outline and
     // holes, leaving out bend lines, notes and labels) and says what would cut wrong: an outline that doesn't close,

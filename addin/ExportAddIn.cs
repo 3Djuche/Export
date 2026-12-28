@@ -19,10 +19,11 @@ using SolidWorks.Interop.swpublished;
 [assembly: AssemblyTitle("Export")]
 [assembly: AssemblyVersion("0.1.0.0")]
 
-namespace AutoExport
+namespace RRay.Export
 {
     [Guid("1E64973B-2FDF-42A5-9976-1B3E2C715FC4")]
     [ComVisible(true)]
+    [ProgId("RRay.Export.Addin")]
     [ClassInterface(ClassInterfaceType.AutoDispatch)]
     public sealed partial class AddIn : ISwAddin
     {
@@ -30,8 +31,8 @@ namespace AutoExport
         public const string Version = "0.1.0";
         private const int GroupId = 681207;
         private const string SharedHostAddinGuid = "{7D4C8E32-4B9A-4D21-9E5F-2A7C1E6B8F41}";
-        private const string CommandTabName = "Rray Tools";
-        private const string WindowExe = "auto-export-window.exe";
+        private const string CommandTabName = "RRay Tools";
+        private const string WindowExe = "rray-export.exe";
         private ISldWorks app;
         // The same, for the static export helpers (set and cleared with it).
         private static ISldWorks SolidWorksApp;
@@ -104,7 +105,7 @@ namespace AutoExport
                     throw new InvalidOperationException("Could not create the add-in's message window.");
                 commands = app.GetCommandManager(cookie);
                 try { MathUtility = LateCall(app, "GetMathUtility"); } catch (Exception) { MathUtility = null; }
-                if (IsRrayToolsHostActive())
+                if (IsRRayToolsHostActive())
                 {
                     try { commands.RemoveCommandGroup(GroupId); } catch (Exception) { }
                 }
@@ -171,7 +172,7 @@ namespace AutoExport
             return app != null ? 1 : 0;
         }
 
-        private bool IsRrayToolsHostActive()
+        private bool IsRRayToolsHostActive()
         {
             try
             {
@@ -257,7 +258,7 @@ namespace AutoExport
                 int id = app.AddMenuItem4(
                     documentTypes[i],
                     addinCookie,
-                    "Export@Rray Tools@&Tools",
+                    "Export@RRay Tools@&Tools",
                     -1,
                     "OpenExport",
                     "CanOpen",
@@ -265,11 +266,11 @@ namespace AutoExport
                     icon);
                 if (id <= 0)
                 {
-                    app.AddMenu(documentTypes[i], "Rray Tools@&Tools", -1);
+                    app.AddMenu(documentTypes[i], "RRay Tools@&Tools", -1);
                     id = app.AddMenuItem4(
                         documentTypes[i],
                         addinCookie,
-                        "Export@Rray Tools@&Tools",
+                        "Export@RRay Tools@&Tools",
                         -1,
                         "OpenExport",
                         "CanOpen",

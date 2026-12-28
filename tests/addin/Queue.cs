@@ -39,7 +39,7 @@ static partial class AddInTests
 
     static void ScheduledTask()
     {
-        string worker = @"C:\Program Files\Auto Export\AutoExport.Worker.exe";
+        string worker = @"C:\Program Files\Export for SolidWorks\RRay.Export.Worker.exe";
         var times = new List<DateTime> { new DateTime(2026, 12, 3, 17, 0, 0), new DateTime(2026, 12, 4, 1, 0, 0) };
         var xml = (string)Call("TaskXml", worker, times, @"PC\Jo & <Co>");
         var document = System.Xml.Linq.XDocument.Parse(xml);

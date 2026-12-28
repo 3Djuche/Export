@@ -253,7 +253,7 @@ part's files are made from the part; an assembly's own files (its STEP, its one 
 assembly and every file in it; a drawing from itself and its models. A row whose files are all unchanged isn't opened,
 which is where the time goes. Unchanged files are listed as "Unchanged since its last export", and still go in the
 report and zip. Changing a name or folder makes a new file, which is exported. Auto Export keeps what each file was
-made from in `%LOCALAPPDATA%\AutoExport\exported.json`; it starts recording with this version, so the first export
+made from in `%LOCALAPPDATA%\RRay\Export\exported.json`; it starts recording with this version, so the first export
 after updating writes everything.
 
 To export in your own SolidWorks instead, tick Settings > Export options > Where exports run > **Export in my SolidWorks**.
@@ -460,7 +460,7 @@ exports what's changed since the last.
 ## Troubleshooting
 
 **SolidWorks closes or stops partway through an export.** Auto Export writes each step of the last export to
-`%LOCALAPPDATA%\AutoExport\export.log` just before doing it, so the last line says what SolidWorks was asked to do when
+`%LOCALAPPDATA%\RRay\Export\export.log` just before doing it, so the last line says what SolidWorks was asked to do when
 it stopped. Send that file with the report.
 
 **A body won't export.** Exporting a body on its own needs a default part template: set one in SolidWorks under

@@ -10,8 +10,8 @@ static partial class AddInTests
 {
     static void ExportCacheRoundTripAndPrune()
     {
-        var cacheType = addIn.GetType("AutoExport.ExportCache", true);
-        string tempDir = Path.Combine(Path.GetTempPath(), "AutoExport-CacheTest-" + Guid.NewGuid().ToString("N"));
+        var cacheType = addIn.GetType("RRay.Export.ExportCache", true);
+        string tempDir = Path.Combine(Path.GetTempPath(), "rray-export-cachetest-" + Guid.NewGuid().ToString("N"));
         string cacheDir = Path.Combine(tempDir, "cache");
         string out1 = Path.Combine(tempDir, "out1", "gear.step");
         string out2 = Path.Combine(tempDir, "out2", "gear.step");
@@ -54,9 +54,9 @@ static partial class AddInTests
     {
         var directType = main.GetNestedType("DirectDxf", Any);
         var curveType = directType.GetNestedType("Curve2D", Any);
-        var bendLineType = addIn.GetType("AutoExport.BendLine", true);
-        var bendStyleType = addIn.GetType("AutoExport.BendStyle", true);
-        var dxfType = addIn.GetType("AutoExport.DxfBendLines", true);
+        var bendLineType = addIn.GetType("RRay.Export.BendLine", true);
+        var bendStyleType = addIn.GetType("RRay.Export.BendStyle", true);
+        var dxfType = addIn.GetType("RRay.Export.DxfBendLines", true);
 
         // 1. Arc CCW angle determination via midpoint (immune to reversed endpoints or 0° wrap).
         var arcMethod = directType.GetMethod("ComputeArcAngles", Any);
@@ -134,7 +134,7 @@ static partial class AddInTests
         bendStyleType.GetField("NoteHeight").SetValue(style, 3.0);
         bendStyleType.GetField("NoteFormat").SetValue(style, "{direction} {angle}° R{radius}");
 
-        string tempFile = Path.Combine(Path.GetTempPath(), "AutoExport-DirectDxf-" + Guid.NewGuid().ToString("N") + ".dxf");
+        string tempFile = Path.Combine(Path.GetTempPath(), "rray-export-directdxf-" + Guid.NewGuid().ToString("N") + ".dxf");
         try
         {
             directType.GetMethod("WriteDxfFile", Any).Invoke(null, new object[] {

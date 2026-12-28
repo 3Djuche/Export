@@ -7,7 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // One PDF of several (the drawings of an export, in assembly order), with a bookmark for each. Each file's objects
     // are read as they are (plain, or packed in compressed object streams), its pages found in order, and copied with

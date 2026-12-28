@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 # Renders the program icon to the window's icon.ico and the PNG sizes SolidWorks uses for the menu, toolbar and
 # Add-Ins list (icons\addin). Run it after changing the artwork. Small sizes come from simplified drawings, as the
-# full one blurs below about 48 px: auto-export-small (16-24 px) and auto-export-medium (30-64 px), each a .svg with a
-# 1024 px .png; auto-export.png for the rest. Edit the .svg files and export their .png before running this. The
+# full one blurs below about 48 px: export-small (16-24 px) and export-medium (30-64 px), each a .svg with a
+# 1024 px .png; export.png for the rest. Edit the .svg files and export their .png before running this. The
 # shipped icon.ico was made the same way, with each small size also nudged by part of a pixel so its edges fall on
 # whole pixels (sharper); this script doesn't do that.
 Add-Type -AssemblyName System.Drawing

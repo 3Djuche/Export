@@ -4,9 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 
-namespace AutoExport
+namespace RRay.Export
 {
-    // Content-addressed cross-folder export cache (%LOCALAPPDATA%\AutoExport\cache).
+    // Content-addressed cross-folder export cache (%LOCALAPPDATA%\RRay\Export\cache).
     // Keys exported artifacts by the exact ExportRecord Stamp (source file mtime+size, content settings, kind, format,
     // item, configuration, quantity). Unchanged parts — especially vendor/library parts like gears, motors, bearings
     // and fasteners — are copied from local disk in milliseconds even when exporting to a brand-new output folder.
@@ -24,9 +24,7 @@ namespace AutoExport
         internal static string CacheFolder()
         {
             if (!String.IsNullOrEmpty(customFolder)) return customFolder;
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "AutoExport", "cache");
+            return Path.Combine(AddIn.AppDataFolder(), "cache");
         }
 
         // Combines the row's own identity (document path + configuration) with the content stamp so distinct rows

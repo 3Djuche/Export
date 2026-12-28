@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 using SolidWorks.Interop.sldworks;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Export options for the 3D formats (STL, 3MF, AMF, Parasolid, IGES, STEP) that Settings can set, instead of using
     // whatever SolidWorks' Tools > Options > Export says. Each starts at "SolidWorks' setting"; a chosen one is set for

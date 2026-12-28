@@ -15,7 +15,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // The window's previews: the picture saved in a file, and a body's shape for the 3D viewer.
     public sealed partial class AddIn
@@ -38,7 +38,7 @@ namespace AutoExport
             else if (key != null && current.Drawings.TryGetValue(key, out drawing) && File.Exists(drawing.Path)) previewPath = drawing.Path;
             if (previewPath != null)
             {
-                string bitmap = Path.Combine(Path.GetTempPath(), "auto-export-preview-" + Guid.NewGuid().ToString("N") + ".bmp");
+                string bitmap = Path.Combine(Path.GetTempPath(), "rray-export-preview-" + Guid.NewGuid().ToString("N") + ".bmp");
                 try
                 {
                     if (app.GetPreviewBitmapFile(previewPath, previewConfiguration, bitmap) && File.Exists(bitmap))

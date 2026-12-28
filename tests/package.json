@@ -1,5 +1,5 @@
 {
-  "name": "auto-export-tests",
+  "name": "rray-export-tests",
   "private": true,
   "description": "Tests for the Auto Export window, run against a simulated add-in.",
   "scripts": {

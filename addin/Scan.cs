@@ -15,7 +15,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Scanning a part or assembly: its rows, bodies, flat patterns, cut lists and properties.
     public sealed partial class AddIn

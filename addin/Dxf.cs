@@ -5,7 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // How bend lines look in a flat-pattern DXF, and whether they get notes.
     internal sealed class BendStyle

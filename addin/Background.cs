@@ -13,9 +13,9 @@ using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
-    // Exports run by a program of their own (AutoExport.Worker.exe) in a SolidWorks it starts out of sight, so the
+    // Exports run by a program of their own (RRay.Export.Worker.exe) in a SolidWorks it starts out of sight, so the
     // user's SolidWorks stays free, and a crash of that SolidWorks costs no more than the file it was writing. The
     // window's Export (and Batch) add jobs to a list (Queue.cs), which the background program runs
     // one after another. For each job it:
@@ -29,7 +29,7 @@ namespace AutoExport
     // The SolidWorks is kept between jobs, and for KeepWarm after the last, so the next export starts at once.
     public sealed partial class AddIn
     {
-        private const string WorkerExe = "AutoExport.Worker.exe";
+        private const string WorkerExe = "RRay.Export.Worker.exe";
         // Restart background SolidWorks when private memory reaches this threshold (or after MaxPartsPerSolidWorks parts).
         private const long RestartMemoryBytes = 2500L * 1024 * 1024;
         private const int MaxPartsPerSolidWorks = 80;
@@ -419,12 +419,12 @@ namespace AutoExport
         }
 
         // Runs `shards` concurrently: shard 0 runs in this worker (reusing its warm SolidWorks), while shards 1..N-1
-        // run in isolated child AutoExport.Worker.exe --shard processes with their own SolidWorks instances.
+        // run in isolated child RRay.Export.Worker.exe --shard processes with their own SolidWorks instances.
         private string RunParallelJob(BackgroundJob job, ExportSettings settings, Output[] outputs,
             Dictionary<string, object>[] results, List<List<int>> shards, string stopFile, Action<object> say, Stopwatch clock)
         {
             var serializer = Serializer();
-            string shardDir = Path.Combine(Path.GetTempPath(), "AutoExport-shards-" + Guid.NewGuid().ToString("N"));
+            string shardDir = Path.Combine(Path.GetTempPath(), "rray-export-shards-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(shardDir);
             int preSkipped = results.Count(r => r != null);
             var shardDone = new int[shards.Count];
@@ -725,9 +725,38 @@ namespace AutoExport
             };
         }
 
-        private static string AppDataFolder()
+        private static int appDataMigrated;
+
+        internal static string AppDataFolder()
         {
-            return Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "AutoExport");
+            string local = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
+            string target = Path.Combine(local, "RRay", "Export");
+            if (Interlocked.CompareExchange(ref appDataMigrated, 1, 0) == 0 && !Directory.Exists(target))
+            {
+                string legacy = Path.Combine(local, "AutoExport");
+                if (Directory.Exists(legacy))
+                    TryCopyDirectory(legacy, target);
+            }
+            return target;
+        }
+
+        private static void TryCopyDirectory(string sourceDir, string destDir)
+        {
+            try
+            {
+                Directory.CreateDirectory(destDir);
+                foreach (string file in Directory.GetFiles(sourceDir))
+                {
+                    string dest = Path.Combine(destDir, Path.GetFileName(file));
+                    if (!File.Exists(dest))
+                    {
+                        try { File.Copy(file, dest, false); } catch (Exception) { }
+                    }
+                }
+                foreach (string sub in Directory.GetDirectories(sourceDir))
+                    TryCopyDirectory(sub, Path.Combine(destDir, Path.GetFileName(sub)));
+            }
+            catch (Exception) { }
         }
 
         private static string WorkerPath()
@@ -1314,7 +1343,7 @@ namespace AutoExport
             if (String.IsNullOrEmpty(executable) || !File.Exists(executable))
                 throw new InvalidOperationException("SolidWorks wasn't found at " + executable + ".");
             backgroundPipeName = null;
-            string pipeName = "autoexport-bg-" + Guid.NewGuid().ToString("N");
+            string pipeName = "rray-export-bg-" + Guid.NewGuid().ToString("N");
             var psi = new ProcessStartInfo(executable, "/r") {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
             };

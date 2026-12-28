@@ -1,10 +1,10 @@
 param([string]$SolidWorksDirectory = 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS')
 $ErrorActionPreference = 'Stop'
-# Runs the add-in's tests (tests\addin\*.cs, against the build\AutoExport.dll that Build.cmd made) and, when
+# Runs the add-in's tests (tests\addin\*.cs, against the build\RRay.Export.dll that Build.cmd made) and, when
 # Node.js is installed, the window's tests. Neither needs SolidWorks to be running.
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $root = Split-Path -Parent $PSScriptRoot
-$dll = Join-Path $root 'build\AutoExport.dll'
+$dll = Join-Path $root 'build\RRay.Export.dll'
 if (!(Test-Path -LiteralPath $dll)) { throw 'Build the add-in first: run Build.cmd.' }
 $bin = Join-Path $root 'build\tests'
 New-Item -ItemType Directory -Path $bin -Force | Out-Null
@@ -17,7 +17,7 @@ foreach ($name in 'sldworks', 'swconst', 'swpublished') {
 $exe = Join-Path $bin 'AddInTests.exe'
 & $compiler /nologo /platform:x64 "/out:$exe" /reference:System.Xml.Linq.dll /reference:System.Xml.dll (Get-ChildItem -LiteralPath (Join-Path $root 'tests\addin') -Filter '*.cs' -File | ForEach-Object FullName)
 if ($LASTEXITCODE) { throw 'The add-in tests could not be compiled.' }
-& $exe (Join-Path $bin 'AutoExport.dll')
+& $exe (Join-Path $bin 'RRay.Export.dll')
 $failed = [int]($LASTEXITCODE -ne 0)
 
 if (Get-Command npm -ErrorAction SilentlyContinue) {

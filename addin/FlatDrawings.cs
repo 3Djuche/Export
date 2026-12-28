@@ -7,7 +7,7 @@ using System.Reflection;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
-namespace AutoExport
+namespace RRay.Export
 {
     // Flat-pattern drawings: a new drawing (SLDDRW) from SolidWorks' default drawing template, with a part's flat
     // pattern at 1:1 on a sheet sized to fit; one drawing per flat pattern, or every flat pattern of a part on one

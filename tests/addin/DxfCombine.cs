@@ -31,12 +31,12 @@ static partial class AddInTests
 
     static List<DxfEntity> CombineFiles(string[] files, string[] labels)
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var paths = new List<string>();
         for (int i = 0; i < files.Length; i++) { string path = Path.Combine(folder, i + ".dxf"); File.WriteAllText(path, files[i]); paths.Add(path); }
         string output = Path.Combine(folder, "all.dxf");
-        addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Combine", Any).Invoke(null, new object[] { paths, labels.ToList(), output });
+        addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("Combine", Any).Invoke(null, new object[] { paths, labels.ToList(), output });
         return Items(output);
     }
 
@@ -91,10 +91,10 @@ static partial class AddInTests
             "100\r\nAcDbPolyline\r\n 90\r\n4\r\n 70\r\n1\r\n" + vertices;
         string right = polyline(" 10\r\n0.0\r\n 20\r\n0.0\r\n 10\r\n4.0\r\n 20\r\n0.0\r\n 42\r\n1.0\r\n 10\r\n4.0\r\n 20\r\n2.0\r\n 10\r\n0.0\r\n 20\r\n2.0\r\n");
         string left = polyline(" 10\r\n0.0\r\n 20\r\n0.0\r\n 42\r\n-1.0\r\n 10\r\n0.0\r\n 20\r\n2.0\r\n 10\r\n4.0\r\n 20\r\n2.0\r\n 10\r\n4.0\r\n 20\r\n0.0\r\n");
-        var dxf = addIn.GetType("AutoExport.DxfBendLines", true);
+        var dxf = addIn.GetType("RRay.Export.DxfBendLines", true);
         foreach (var test in new[] { new { Shape = right, Box = new[] { 0.0, 0.0, 5.0, 2.0 } }, new { Shape = left, Box = new[] { -1.0, 0.0, 4.0, 2.0 } } })
         {
-            string path = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N") + ".dxf");
+            string path = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N") + ".dxf");
             File.WriteAllText(path, FlatFile(1, 0, 1, 1, "0", 0x20, test.Shape));
             try
             {
@@ -113,7 +113,7 @@ static partial class AddInTests
         var items = CombineFiles(new[] { FlatFile(0, 0, 1, 4, "0", 0x20), FlatFile(0, 0, 1, 6, "0", 0x20), FlatFile(0, 0, 1, 2, "0", 0x20) }, labels);
         var texts = items.Where(item => item.Type == "TEXT").ToList();
         Equal(3, texts.Count);
-        var width = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("LabelWidth", Any);
+        var width = addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("LabelWidth", Any);
         Func<DxfEntity, double[]> span = text => {
             double x = Double.Parse(text.Get(11), CultureInfo.InvariantCulture), y = Double.Parse(text.Get(21), CultureInfo.InvariantCulture);
             double height = Double.Parse(text.Get(40), CultureInfo.InvariantCulture);
@@ -137,13 +137,13 @@ static partial class AddInTests
 
     static void CombinedExtents()
     {
-        string folder = Path.Combine(Path.GetTempPath(), "auto-export-tests-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(Path.GetTempPath(), "rray-export-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var paths = new List<string>();
         var files = new[] { FlatFile(0, 0, 6, 4, "0", 0x20), FlatFile(0, 0, 3, 8, "0", 0x20) };
         for (int i = 0; i < files.Length; i++) { string path = Path.Combine(folder, i + ".dxf"); File.WriteAllText(path, files[i]); paths.Add(path); }
         string output = Path.Combine(folder, "all.dxf");
-        addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Combine", Any).Invoke(null, new object[] { paths, new List<string> { "", "" }, output });
+        addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("Combine", Any).Invoke(null, new object[] { paths, new List<string> { "", "" }, output });
         var lines = File.ReadAllLines(output);
         Func<string, int, double> header = (name, code) => {
             int at = Array.IndexOf(lines, name);
@@ -160,7 +160,7 @@ static partial class AddInTests
 
     static void LaysOutRows()
     {
-        var layout = addIn.GetType("AutoExport.DxfBendLines", true).GetMethod("Layout", Any);
+        var layout = addIn.GetType("RRay.Export.DxfBendLines", true).GetMethod("Layout", Any);
         var boxes = Enumerable.Range(0, 9).Select(i => new[] { 0.0, 0, 10, 10 }).ToList();
         var offsets = (List<double[]>)layout.Invoke(null, new object[] { boxes, 1.0, 2.0 });
         // Nine equal squares with labels come out four to a row (43 wide, 39 tall: about square), rows 13 apart
